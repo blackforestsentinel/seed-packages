@@ -1,6 +1,14 @@
 ; Veröffentlichte Regeln je Release von Bfs.Seed.Auth (Format: Release-Tracking der Roslyn-Analyzer, RS2008).
 ; Neue oder geänderte Regeln zuerst in AnalyzerReleases.Unshipped.md, beim Release hierher.
 
+## Release 0.11.0
+
+### New Rules
+
+Rule ID | Category | Severity | Notes
+--------|----------|----------|-------
+SEEDAUTH004 | Security | Error | SeedAuthorizationAnalyzer: Mehrere Functions mit demselben Methodennamen
+
 ## Release 0.10.0
 
 ### New Rules

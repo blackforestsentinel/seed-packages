@@ -23,6 +23,9 @@ internal sealed class NamedBackupSource(IBackupSource inner, StorageLayout names
     public Task<Stream?> OpenReadAsync(string container, string name, ETag etag, CancellationToken cancellationToken = default) =>
         inner.OpenReadAsync(names.Container(container), name, etag, cancellationToken);
 
+    public Task<Stream?> OpenReadAsync(string container, BlobEntry entry, CancellationToken cancellationToken = default) =>
+        inner.OpenReadAsync(names.Container(container), entry, cancellationToken);
+
     public Task<BlobCopySource?> GetCopySourceAsync(string container, string name, ETag etag, CancellationToken cancellationToken = default) =>
         inner.GetCopySourceAsync(names.Container(container), name, etag, cancellationToken);
 

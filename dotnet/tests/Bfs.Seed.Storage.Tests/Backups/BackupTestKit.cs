@@ -396,13 +396,14 @@ public abstract class BackupTestBase : StorageTest
             AzuriteEnvironment azurite => new AzureBackupSource(azurite.Clients),
             _ => throw new NotSupportedException(),
         };
+        FakeSource = (Source as FakeBackupSource)!;
     }
 
     protected FakeBackupRepository Repository { get; set; }
 
-    protected IBackupSource Source { get; }
+    protected IBackupSource Source { get; init; }
 
-    protected FakeBackupSource FakeSource => (FakeBackupSource)Source;
+    protected FakeBackupSource FakeSource { get; }
 
     protected string StateTable => stateTable;
 

@@ -74,7 +74,11 @@ public sealed class BackupOptions
     /// <summary>Blob copies at a time. Tables are read one after the other.</summary>
     public int MaxParallelism { get; set; } = 4;
 
-    /// <summary>Objects no snapshot names are swept only when they are older than this; longer than any run.</summary>
+    /// <summary>
+    /// Objects no snapshot names are swept only when they are older than this; longer than any run, and than all runs together
+    /// that a snapshot takes under a <see cref="BackupRunOptions.TimeBudget"/>. Until the first snapshot exists, what was copied
+    /// is kept in any case, at most for <see cref="BackupRetention.MaxAge"/> (BK-70).
+    /// </summary>
     public TimeSpan SweepGrace { get; set; } = TimeSpan.FromHours(48);
 
     /// <summary>What a run does about tables and containers that are neither in scope nor excluded.</summary>
@@ -262,6 +266,9 @@ public enum BackupWarningCode
     /// not in the counts of <see cref="IntegrityReport"/>; the store is sound all the same (BK-66).
     /// </summary>
     RestoreInterrupted,
+
+    /// <summary>A container in scope holds blobs of a kind that is not backed up; the message tells how many (BK-69).</summary>
+    BlobsLeftOut,
 }
 
 /// <summary>Something a person should know about a run.</summary>
@@ -333,7 +340,7 @@ public sealed record PruneOptions(bool DryRun = true);
 /// <param name="RemovedSnapshots">Snapshots removed by retention.</param>
 /// <param name="ObjectsDeleted">Objects no remaining snapshot names.</param>
 /// <param name="BytesDeleted">Their bytes.</param>
-/// <param name="ObjectsKept">Objects no snapshot names that stay for now: younger than the grace period, or of unknown age.</param>
+/// <param name="ObjectsKept">Objects no snapshot names that stay for now: younger than the grace period, of unknown age, or copied for a first snapshot that is not complete yet (BK-70).</param>
 /// <param name="Warnings">Also in the log.</param>
 public sealed record PruneResult(
     BackupStatus Status, bool DryRun, IReadOnlyList<SnapshotInfo> RemovedSnapshots, long ObjectsDeleted, long BytesDeleted, long ObjectsKept,

@@ -3,7 +3,7 @@
 Status: **phase 1 (MVP) is implemented**; the rest is proposal. Date: 2026-12-19. **Section 17 describes what is built
 and overrides the earlier sections where they differ**: the decisions taken, the rules that changed (marked
 *[revised: 17]* below), the new rules BK-49 to BK-57, the API as built, and what is missing. Section 18 adds
-BK-58 to BK-65 and BK-67: names in shared accounts, further and raw containers, sequences, expiry and the in-memory account. BK-66 (in
+BK-58 to BK-65 and BK-67 to BK-70: names in shared accounts, further and raw containers, sequences, expiry, the in-memory account, kinds of blobs and the first snapshot. BK-66 (in
 17.1) says how a restore goes on after a crash behind its comparison with the snapshot. Nothing changes the
 existing public API or `SPEC.md`; everything is additive. Sections marked **normative** are written like `SPEC.md` and numbered `BK-n`, so
 that tests can name them once the feature is built. The other sections are rationale.
@@ -1071,7 +1071,7 @@ public interface IBackups
 `AddBackups` must follow `AddSentinelStorage` and the registration of the backends. `BackupResult.Status` is
 `Succeeded`, `SucceededWithWarnings`, `Incomplete` (time budget), `Busy` or `Skipped` (a migration runs);
 `BackupResult.Warnings` carries codes (`Fuzzy`, `QuiesceWindowExceeded`, `Unlisted`, `Missing`, `Damaged`,
-`MissingBlob`, `BlobChanged`, `RetentionExceeded`, `IncompleteManifest`, `NotSwept`, `Restore`, `RestoreInterrupted`); every warning is
+`MissingBlob`, `BlobChanged`, `RetentionExceeded`, `IncompleteManifest`, `NotSwept`, `Restore`, `RestoreInterrupted`, `BlobsLeftOut`); every warning is
 also logged, and the outcome of the last backup, prune and restore is in the state table (`GetStateAsync`, BK-44).
 Other options: `StateTable` ("sentinelbackups"; the app's identity needs it, Terraform creates it),
 `MaxCapturePasses` (4), `MaxParallelism` (4), `SweepGrace` (48 h), `Unlisted` (`Warn`), `SegmentRows` (4096),
@@ -1168,7 +1168,22 @@ in the storage account (SPEC S-1).
   shortly after the tables, each file by itself, so a record that holds the path of a raw file can name one that is newer or
   gone. Consistency (BK-10) says nothing about raw files. A restore brings back name, content and content type. A release that
   does not know the role restores such a container like an included one.
+- **BK-68** Append blobs in containers in scope are backed up and restored as append blobs, with content, headers and
+  metadata, so the app can go on appending. A snapshot holds the state of the listing: the bytes up to the listed length, which
+  appending does not change. So a blob that grows while it is copied is captured, needs no further pass and does not make the
+  snapshot `Fuzzy`. If it was deleted, replaced or created again meanwhile, BK-67 applies as for block blobs; it is told
+  by its kind, creation time and length. The listing in the snapshot marks append blobs (`"k":"append"`), and the manifest then
+  has format 2: releases before 0.14.0 report such a snapshot as damaged, restore nothing from it and prune nothing while it
+  exists, instead of restoring block blobs. Snapshots without append blobs keep format 1. Every state that is captured is an object of its own
+  (BK-16), so a log that grows daily is stored whole for every snapshot. A sealed append blob comes back unsealed.
+- **BK-69** Page blobs are not backed up. A run warns once per container in scope that holds some, with their number
+  (`BlobsLeftOut`), also when it ends `Incomplete`. A container that holds page blobs only is not empty for a restore (BK-31).
+- **BK-70** While the repository holds no snapshot, a prune keeps segments and blobs whatever their age: a first backup under
+  a `TimeBudget` can take more nights than `SweepGrace`, and would otherwise lose what it copied first and never complete. With
+  `MaxAge` they are swept at that age, so BK-27 holds. Once there is a snapshot BK-26 applies again: when a later addition
+  takes longer than `SweepGrace` over several runs, raise it.
 
 Tests: `BackupNameTests` (BK-58 to BK-61), `BackupShapeTests` and `BackupShapeFakeTests` (BK-62 to BK-64, drills
 per shape on the fakes, with short pages and on Azurite), `BackupInMemoryTests` (BK-65),
-`BackupRawFileTests` and `BackupRawFileAzureTests` (BK-67).
+`BackupRawFileTests` and `BackupRawFileAzureTests` (BK-67), `BackupBlobKindTests` and `BackupBlobKindAzureTests` (BK-68, BK-69),
+`BackupPruneTests` (BK-70).

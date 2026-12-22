@@ -1090,12 +1090,13 @@ await backups.PruneAsync(new PruneOptions(DryRun: false));</code></pre></div>
 </ul></div>
 
 <h3>Retention</h3>
-<p><code>KeepLast</code> (default 14) keeps the N newest snapshots. <code>MaxAge</code> removes every snapshot older than that. The newest snapshot and the newest consistent one are kept beyond <code>MaxAge</code>, with a <code>RetentionExceeded</code> warning, unless <code>KeepNewestBeyondMaxAge</code> is false. Then <code>MaxAge</code> is absolute and a prune can remove the last snapshot.</p>
+<p><code>KeepLast</code> (default 14) keeps the N newest snapshots. <code>MaxAge</code> removes every snapshot older than that. The newest snapshot and the newest consistent one are kept beyond <code>MaxAge</code>, with a <code>RetentionExceeded</code> warning, unless <code>KeepNewestBeyondMaxAge</code> is false. Then <code>MaxAge</code> is absolute and a prune can remove the last snapshot. Until the first snapshot exists, a prune keeps what was copied for it, at most for <code>MaxAge</code>. If a later addition takes more than <code>SweepGrace</code> (48 hours) over several runs, raise that.</p>
 
 <h3>What you must do</h3>
 <ul>
 <li>Create the table <code>BackupOptions.StateTable</code> (<code>sentinelbackups</code>) with the other tables, for example in Terraform. The app identity needs access to it.</li>
 <li>List tables and containers of your own with <code>IncludeTable</code>/<code>IncludeContainer</code>, or leave them out with <code>Exclude</code>. A run warns about what it finds and nobody listed (<code>Unlisted</code>).</li>
+<li>Append blobs, for example logs, come back as append blobs with the length they had when the run listed them. Each snapshot stores a log that has grown as a whole again, so rotate large ones. Page blobs are not backed up; a run warns with <code>BlobsLeftOut</code>. Releases before 0.14.0 cannot read a snapshot with append blobs: update every instance that uses the repository.</li>
 <li>Alert on <code>GetStateAsync()</code>: the last outcome and the age of the newest consistent snapshot.</li>
 <li>With <code>NamePrefix</code>/<code>NameSuffix</code> a backup reads and a restore writes the tables and containers of its own environment only, the state table included. A snapshot keeps the declared names, so a snapshot of prod can be restored by an app with the prefix of staging.</li>
 </ul>

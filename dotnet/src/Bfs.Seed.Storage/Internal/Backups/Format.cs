@@ -13,6 +13,12 @@ namespace Bfs.Seed.Storage.Internal;
 internal static class Layout
 {
     public const int FormatVersion = 1;
+
+    /// <summary>
+    /// Of a manifest whose listings name append blobs (BK-68). A library that does not know the kind would restore them as
+    /// block blobs; the higher number makes it refuse.
+    /// </summary>
+    public const int FormatWithAppendBlobs = 2;
     public const string RepositoryFile = "repository.json";
     public const string Locks = "locks/";
     public const string Snapshots = "snapshots/";
@@ -241,6 +247,8 @@ internal sealed class SegmentWriter(int averageRows, Func<SegmentData, Cancellat
 /// <summary>The lines of segments: rows with every column type intact, and blob entries.</summary>
 internal static class SegmentCodec
 {
+    private const string AppendMark = "append";
+
     /// <summary>The lines of a stored segment; throws <see cref="InvalidDataException"/> when the content is not what its name promises.</summary>
     public static List<string> ReadLines(byte[] content, string id)
     {
@@ -325,6 +333,10 @@ internal static class SegmentCodec
         writer.WriteString("e", entry.ETag.ToString());
         writer.WriteNumber("s", entry.Size);
         writer.WriteString("o", objectName);
+
+        // Block blobs without a mark, so that listings are the same as those of older versions.
+        if (entry.Kind == BlobKind.Append)
+            writer.WriteString("k", AppendMark);
         Optional("ct", entry.ContentType);
         Optional("ce", entry.ContentEncoding);
         Optional("cd", entry.ContentDisposition);
@@ -353,7 +365,15 @@ internal static class SegmentCodec
         var metadata = root.TryGetProperty("m", out var m) ? m.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!) : null;
         var entry = new BlobEntry(
             root.GetProperty("n").GetString()!, new ETag(root.GetProperty("e").GetString()!), root.GetProperty("s").GetInt64(), Text("ct"), Text("ce"), Text("cd"),
-            Text("cc"), metadata);
+            Text("cc"), metadata)
+        {
+            Kind = Text("k") switch
+            {
+                null => BlobKind.Block,
+                AppendMark => BlobKind.Append,
+                var other => throw new InvalidDataException($"Unknown kind of blob '{other}' in a segment."),
+            },
+        };
         return (entry, root.GetProperty("o").GetString()!);
 
         string? Text(string name) => root.TryGetProperty(name, out var value) ? value.GetString() : null;

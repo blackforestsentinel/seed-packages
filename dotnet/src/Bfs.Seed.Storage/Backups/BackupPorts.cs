@@ -51,6 +51,19 @@ public interface IBackupBlobCopier
 /// <param name="ETag">The version to copy.</param>
 public sealed record BlobCopySource(Uri Uri, ETag ETag);
 
+/// <summary>What kind of blob it is.</summary>
+public enum BlobKind
+{
+    /// <summary>A block blob: the ordinary kind.</summary>
+    Block,
+
+    /// <summary>An append blob, e.g. a log: bytes are only added at its end.</summary>
+    Append,
+
+    /// <summary>A page blob. Not backed up; a run reports how many there are (BK-69).</summary>
+    Page,
+}
+
 /// <summary>A blob of the storage with what a restore brings back besides its content.</summary>
 /// <param name="Name">Name within its container.</param>
 /// <param name="ETag">Its version in the source.</param>
@@ -62,7 +75,14 @@ public sealed record BlobCopySource(Uri Uri, ETag ETag);
 /// <param name="Metadata">Metadata.</param>
 public sealed record BlobEntry(
     string Name, ETag ETag, long Size, string? ContentType = null, string? ContentEncoding = null, string? ContentDisposition = null, string? CacheControl = null,
-    IReadOnlyDictionary<string, string>? Metadata = null);
+    IReadOnlyDictionary<string, string>? Metadata = null)
+{
+    /// <summary>Its kind; a restore creates the same kind again (BK-68).</summary>
+    public BlobKind Kind { get; init; }
+
+    /// <summary>When it was created, if the source tells: an append blob with another time is a new one under an old name. Not kept in a snapshot.</summary>
+    public DateTimeOffset? CreatedAt { get; init; }
+}
 
 /// <summary>
 /// What a backup needs from the storage of the app besides <see cref="IStorageBackend"/>: its blobs as a whole, and the
@@ -77,16 +97,29 @@ public interface IBackupSource
     /// <summary>All containers of the account; null when the source cannot list them.</summary>
     Task<IReadOnlyList<string>?> ListContainersAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>The block blobs of a container; none when the container does not exist.</summary>
+    /// <summary>
+    /// The blobs of a container, of every kind and with <see cref="BlobEntry.Kind"/>, so that a run can report those it does not
+    /// back up; none when the container does not exist.
+    /// </summary>
     IAsyncEnumerable<BlobEntry> ListBlobsAsync(string container, CancellationToken cancellationToken = default);
 
     /// <summary>Opens the blob in the given version; null when it is gone or has changed.</summary>
     Task<Stream?> OpenReadAsync(string container, string name, ETag etag, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Opens the blob as it was listed; null when that state is gone. An append blob that has grown since is read up to its
+    /// listed size (BK-68). By default the version of the listing or nothing.
+    /// </summary>
+    Task<Stream?> OpenReadAsync(string container, BlobEntry entry, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return OpenReadAsync(container, entry.Name, entry.ETag, cancellationToken);
+    }
+
     /// <summary>Where a service can read the blob itself; null when it must be streamed.</summary>
     Task<BlobCopySource?> GetCopySourceAsync(string container, string name, ETag etag, CancellationToken cancellationToken = default);
 
-    /// <summary>Creates or replaces a blob with its properties: the write side of a restore.</summary>
+    /// <summary>Creates or replaces a blob with its properties and of its <see cref="BlobEntry.Kind"/>: the write side of a restore.</summary>
     Task WriteBlobAsync(string container, BlobEntry entry, Stream content, CancellationToken cancellationToken = default);
 }
 

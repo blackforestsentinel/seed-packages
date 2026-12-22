@@ -128,6 +128,58 @@ public sealed class BackupPruneTests() : BackupTestBase(new FakeEnvironment())
         Check.Sequence([], (await Backups(host).VerifyAsync(second.Id, VerifyDepth.Content)).Problems, "The snapshot that stays has all its objects.");
     }
 
+    [StorageTheory]
+    [InlineData(null)]
+    [InlineData(10)]
+    [Trait("Rule", "BK-70")]
+    [Trait("Rule", "BK-27")]
+    public async Task What_a_first_backup_has_copied_survives_prunes_until_there_is_a_snapshot_or_MaxAge_is_over(int? maxAgeDays)
+    {
+        Env.TrackFlow();
+        var host = BackupHost(o =>
+        {
+            o.Retention = new BackupRetention(MaxAge: maxAgeDays is { } days ? TimeSpan.FromDays(days) : null);
+            o.SweepGrace = TimeSpan.FromHours(48);
+        });
+        await Newsroom.ArrangeAsync(host, Time);
+        await Env.SettleAsync();
+
+        // Every night two blobs, then the budget is over.
+        async Task<BackupResult> PartialNightAsync()
+        {
+            Repository.RunBefore(c => c.IsWrite && c.Name.StartsWith("blobs/", StringComparison.Ordinal), () => Time.Advance(TimeSpan.FromMinutes(9)), nth: 2);
+            var result = await Backups(host).RunAsync(new BackupRunOptions { TimeBudget = TimeSpan.FromMinutes(8) });
+            Repository.Restart();
+            return result;
+        }
+
+        int Blobs() => Repository.Names.Count(n => n.StartsWith("blobs/", StringComparison.Ordinal));
+        for (var night = 1; night <= 4; night++)
+        {
+            Check.Equal(BackupStatus.Incomplete, (await PartialNightAsync()).Status, $"Night {night}.");
+            var prune = await Backups(host).PruneAsync(ForReal);
+            Check.Equal((0L, 2L * night), (prune.ObjectsDeleted, prune.ObjectsKept), $"BK-70: the prune of night {night} keeps the work of all nights.");
+            Time.Advance(TimeSpan.FromDays(1));
+        }
+
+        if (maxAgeDays is not null)
+        {
+            Time.Advance(TimeSpan.FromDays(20));
+            Check.Equal(8L, (await Backups(host).PruneAsync(ForReal)).ObjectsDeleted, "BK-27: nothing stays longer than MaxAge.");
+            Check.Equal(0, Blobs(), "Blobs in the repository.");
+            return;
+        }
+
+        var last = await BackUpAsync(host);
+        Check.Equal(8L, last.Statistics.BlobsReused, "The backup completes on what the nights copied.");
+        Check.Sequence([], (await Backups(host).VerifyAsync(last.Snapshot!.Id, VerifyDepth.Content)).Problems, "The snapshot is whole.");
+
+        // From now on what no snapshot names is garbage again.
+        Repository.Put("blobs/x/aa/aa", [1]);
+        Time.Advance(TimeSpan.FromDays(3));
+        Check.Equal(1L, (await Backups(host).PruneAsync(ForReal)).ObjectsDeleted, "BK-28: garbage is swept after the grace period.");
+    }
+
     [StorageFact]
     [Trait("Rule", "BK-28")]
     public async Task A_repository_that_does_not_tell_the_age_of_its_objects_is_not_swept()

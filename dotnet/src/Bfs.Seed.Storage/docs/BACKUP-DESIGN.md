@@ -1171,7 +1171,8 @@ in the storage account (SPEC S-1).
 - **BK-68** Append blobs in containers in scope are backed up and restored as append blobs, with content, headers and
   metadata, so the app can go on appending. A snapshot holds the state of the listing: the bytes up to the listed length, which
   appending does not change. So a blob that grows while it is copied is captured, needs no further pass and does not make the
-  snapshot `Fuzzy`. If it was deleted, replaced or created again meanwhile, BK-67 applies as for block blobs; it is told
+  snapshot `Fuzzy`. It is read in pieces of 4 MiB, and a piece the service refuses because of a write at that moment is
+  read again, so a slow repository does not lengthen a read. If it was deleted, replaced or created again meanwhile, BK-67 applies as for block blobs; it is told
   by its kind, creation time and length. The listing in the snapshot marks append blobs (`"k":"append"`), and the manifest then
   has format 2: releases before 0.14.0 report such a snapshot as damaged, restore nothing from it and prune nothing while it
   exists, instead of restoring block blobs. Snapshots without append blobs keep format 1. Every state that is captured is an object of its own

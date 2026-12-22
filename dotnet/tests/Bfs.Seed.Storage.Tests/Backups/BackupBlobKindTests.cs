@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using Azure;
+using Azure.Core;
+using Azure.Core.Pipeline;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using Azure.Storage.Blobs.Specialized;
@@ -281,6 +283,57 @@ public sealed class BackupBlobKindAzureTests : BackupTestBase, IAsyncDisposable
         Check.Equal("new", Encoding.UTF8.GetString(await ContentAsync(log)), "The new log.");
         Check.Equal("a block blob, longer than the log was", Encoding.UTF8.GetString(await ContentAsync(other)), "The blob of the other kind.");
         Check.Equal(BlobType.Block, (await other.GetPropertiesAsync()).Value.BlobType, "Its kind.");
+    }
+
+    [StorageFact]
+    [Trait("Rule", "BK-68")]
+    public async Task Reads_the_service_refuses_because_the_log_is_written_to_are_repeated()
+    {
+        await Container.CreateAsync();
+        var log = Container.GetAppendBlobClient("log");
+        await log.CreateAsync();
+        var content = Bytes(9 * 1024 * 1024 + 17, 2);
+        await AppendAsync(log, content);
+        var reads = new List<string>();
+        var options = new BlobClientOptions();
+        options.AddPolicy(new RefuseEverySecondRead(reads), HttpPipelinePosition.PerCall);
+        var clients = ((AzuriteEnvironment)Env).Clients;
+        var refusing = new AzureBackupSource(new SeedStorageClients(clients.Tables, new BlobServiceClient(AzuriteEnvironment.ConnectionString, options), clients.Queues));
+        var entry = await refusing.ListBlobsAsync(Name).SingleAsync();
+
+        await using var stream = Check.NotNull(await refusing.OpenReadAsync(Name, entry), "The log is there.");
+        using var copy = new MemoryStream();
+        var buffer = new byte[1024 * 1024];
+        while (await stream.ReadAsync(buffer) is var read and > 0)
+        {
+            copy.Write(buffer, 0, read);
+            await AppendAsync(log, [1]);
+        }
+
+        Assert.Equal(content, copy.ToArray());
+        Check.Equal(6, reads.Count, "Three pieces, each refused once.");
+
+        // Gone in the middle: the caller must not take the rest for the whole.
+        await using var cut = Check.NotNull(await refusing.OpenReadAsync(Name, entry), "The log is still there.");
+        await log.DeleteAsync();
+        await Assert.ThrowsAsync<IOException>(() => cut.CopyToAsync(Stream.Null));
+    }
+
+    private sealed class RefuseEverySecondRead(List<string> reads) : HttpPipelinePolicy
+    {
+        public override void Process(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline) => throw new NotSupportedException();
+
+        public override async ValueTask ProcessAsync(HttpMessage message, ReadOnlyMemory<HttpPipelinePolicy> pipeline)
+        {
+            if (message.Request.Method == RequestMethod.Get && message.Request.Headers.TryGetValue("x-ms-range", out var range))
+            {
+                reads.Add(range);
+                if (reads.Count % 2 == 1)
+                    throw new RequestFailedException(409, "The blob has been modified while being read.", "BlobModifiedWhileReading", null);
+            }
+
+            await ProcessNextAsync(message, pipeline);
+        }
     }
 
     [StorageFact]

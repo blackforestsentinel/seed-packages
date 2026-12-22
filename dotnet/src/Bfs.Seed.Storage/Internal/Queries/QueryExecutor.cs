@@ -110,8 +110,12 @@ internal sealed class QueryExecutor(StorageCore core, QueryPlanner plan)
         };
     }
 
-    /// <summary>Q-17: the matches can be counted and skipped by their index rows; only rows with a cut value need their record.</summary>
-    private bool CanCountIndexRows => plan is { Path: AccessPath.Index, IndexRowsAreMatches: true, Index.IsUnique: false } && partitionKey is not null;
+    /// <summary>
+    /// Q-17: the matches can be counted and skipped by their index rows; only rows with a cut value need their record. Not in a
+    /// store with an expiry: only the record tells whether it has expired (E-2).
+    /// </summary>
+    private bool CanCountIndexRows =>
+        plan is { Path: AccessPath.Index, IndexRowsAreMatches: true, Index.IsUnique: false } && partitionKey is not null && model.Expiry is null;
 
     /// <summary>
     /// The matches from number <paramref name="skip"/> on, at most <paramref name="take"/>, and the number of all matches if

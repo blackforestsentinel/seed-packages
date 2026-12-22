@@ -493,7 +493,7 @@ Where API comments and this document are silent, behaviour is undefined and is n
   returns page `pageNumber` (from 1) of the query in its order, with `TotalCount` and `PageCount` (at least 1), in one
   pass. Table Storage cannot skip rows: the cost grows with the matches before the page, and with `withTotal` with all
   matches (as Q-15). Where a non-unique index within the partition expresses all conditions, matches outside the page cost
-  only their index row, not their record. `withTotal: false` stops after the page; `TotalCount` and `PageCount` are then
+  only their index row, not their record, unless the store declares an expiry (E-2). `withTotal: false` stops after the page; `TotalCount` and `PageCount` are then
   null. A page behind the last is empty. `pageNumber` below 1, `pageSize` outside 1 to 1,000, a negative `maxSkip`, or a
   page that skips more than `maxSkip` matches is an `ArgumentOutOfRangeException` before anything is read. Q-6 and Q-12
   apply; a record deleted while the page is read is left out of the items but can still be counted in `TotalCount`. Unlike cursors (Q-9), page numbers shift when
@@ -994,7 +994,7 @@ Where API comments and this document are silent, behaviour is undefined and is n
   deletes the delivered message. If that delay is not shorter than the time to live, the job is not sent again but recorded as
   `AttemptsExhausted`. If sending fails, it throws, so the queue delivers the message again. When the handler throws on the last attempt (an attempt at or above `JobMaxAttempts`
   counts as the last), or throws `PermanentJobException` on any: it calls `GiveUpAsync` (again only if a failed recording leads to a new delivery), records the job in `IFailedJobs` with the reason and the exception text
-  (shortened to at most 30,000 characters), and returns `Failed`. A lost answer while recording can leave two entries for one job. An exception from `GiveUpAsync` does not prevent recording. If recording fails, it throws. An `OperationCanceledException`
+  (shortened to at most 30,000 characters), and returns `Failed`. A lost answer while recording can leave two entries for one job. An exception from `GiveUpAsync` does not prevent recording; the entry tells it behind that of the handler. If recording fails, it throws. An `OperationCanceledException`
   while the dispatcher's token is cancelled passes through on every attempt, without retry or recording.
 - **J-7** A message the library cannot read, or whose job cannot be deserialized, is recorded with `Unreadable`; one whose kind has no declared
   type or no handler in this app is recorded with `UnknownKind`. Both return `Failed` without calling any handler. When the envelope can be read, the entry has its queue, kind and job id; its attempts are

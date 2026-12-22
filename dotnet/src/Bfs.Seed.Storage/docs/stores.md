@@ -582,7 +582,8 @@ the row. If the process dies in between, the check message sends the job. Querie
 The dispatcher, not host.json, decides about retries: when a handler throws, it sends the job again with the next delay of
 `JobRetryDelays` (30 s, 2 min, 10 min, 30 min) and returns, so the queue deletes the delivered message. After
 `JobMaxAttempts` (5) attempts, or at once for `PermanentJobException`, it calls `GiveUpAsync` and records the job in
-`IFailedJobs`, where an admin page can list, retry, delete and purge entries. A retry that would arrive only after the job's
+`IFailedJobs`, where an admin page can list, retry, delete and purge entries. If `GiveUpAsync` throws, the entry's `Error` tells
+that too. A retry that would arrive only after the job's
 time to live is not sent; the job counts as failed at once. Retrying an entry from `IFailedJobs` starts the job afresh:
 attempt 1, the same job id, enqueued now and without a time to live. A crash during handling counts as an attempt
 through the delivery count. Set `maxDequeueCount` in host.json at least as high as `JobMaxAttempts`:

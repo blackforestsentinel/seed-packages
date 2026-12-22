@@ -8,6 +8,8 @@
     <Project Path="src/Bfs.Seed.OpenApi/Bfs.Seed.OpenApi.csproj" />
     <Project Path="src/Bfs.Seed.OpenApi.Export/Bfs.Seed.OpenApi.Export.csproj" />
     <Project Path="src/Bfs.Seed.Storage/Bfs.Seed.Storage.csproj" />
+    <Project Path="src/Bfs.Seed.Storage.Ftps/Bfs.Seed.Storage.Ftps.csproj" />
+    <Project Path="src/Bfs.Seed.Storage.Testing/Bfs.Seed.Storage.Testing.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Bfs.Seed.Analyzers.Tests/Bfs.Seed.Analyzers.Tests.csproj" />
@@ -17,6 +19,7 @@
     <Project Path="tests/Bfs.Seed.Mcp.Tests/Bfs.Seed.Mcp.Tests.csproj" />
     <Project Path="tests/Bfs.Seed.OpenApi.TestApp/Bfs.Seed.OpenApi.TestApp.csproj" />
     <Project Path="tests/Bfs.Seed.OpenApi.Tests/Bfs.Seed.OpenApi.Tests.csproj" />
+    <Project Path="tests/Bfs.Seed.Storage.ImplementationTests/Bfs.Seed.Storage.ImplementationTests.csproj" />
     <Project Path="tests/Bfs.Seed.Storage.Tests/Bfs.Seed.Storage.Tests.csproj" />
   </Folder>
 </Solution>

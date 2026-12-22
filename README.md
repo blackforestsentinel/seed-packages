@@ -10,7 +10,9 @@ Code-Bausteine für Projekte aus dem [Sentinel-Seed-Template](https://github.com
 | [`@blackforestsentinel/seed-web-auth`](web/packages/seed-web-auth) | npm | `createSeedAuth()`: Login per MSAL, Access-Tokens für die API und für Microsoft Graph |
 | [`@blackforestsentinel/seed-web-people`](web/packages/seed-web-people) | npm | React-Komponenten für Personen: `Avatar`, `CurrentUserMenu`, `PeoplePicker`, `PersonCard`, `SignInPage`, `AccessDenied`, Daten aus Microsoft Graph im Browser |
 | [`Bfs.Seed.Mcp`](dotnet/src/Bfs.Seed.Mcp) | nuget.org | `AddSeedMcp()`: MCP-Server unter `/api/mcp` mit Metadaten nach RFC 9728, Werkzeuge per Attribut, Capabilities je Werkzeug |
-| [`Bfs.Seed.Storage`](dotnet/src/Bfs.Seed.Storage) | nuget.org | `AddSeedStorage()`: Clients für Table, Blob und Queue (Managed Identity, lokal Azurite), Table-Repository mit ETag, Partition je `oid`/`tid`, Queue-Nachrichten passend zum Trigger |
+| [`Bfs.Seed.Storage`](dotnet/src/Bfs.Seed.Storage) | nuget.org | `AddSeedStorage()`: Clients für Table, Blob und Queue (Managed Identity, lokal Azurite), Partition je `oid`/`tid`; typisierte Stores (`AddStore<T>()`) mit Transaktionen, Indizes, Abfragen mit Paging, Dateien, Jobs mit Outbox, Locks, Zählern, Migrationen und Backups; dazu das ältere Table-Repository mit ETag |
+| [`Bfs.Seed.Storage.Testing`](dotnet/src/Bfs.Seed.Storage.Testing) | nuget.org | Storage im Speicher für Tests der Stores: Semantik und Grenzen von Azure Storage, steuerbare Uhr, Fehlerinjektion, Job-Host; ohne Azurite |
+| [`Bfs.Seed.Storage.Ftps`](dotnet/src/Bfs.Seed.Storage.Ftps) | nuget.org | Backups der Stores auf einen Dateiserver per explizitem FTPS |
 | [`Bfs.Seed.OpenApi`](dotnet/src/Bfs.Seed.OpenApi) | nuget.org | openapi.json (Swagger 2.0) beim Build aus Attributen an den HTTP-Functions, ohne Functions-Host; Grundlage für den Custom Connector der Power Platform, mit veralteten Operationen, Auswahllisten für Enums und einer Endpunkt-Tabelle für die README |
 | [`Bfs.Seed.Extension`](dotnet/src/Bfs.Seed.Extension) | nuget.org | `AddSeedExtensionUpdates()`: Update-Endpunkt einer selbst gehosteten Browser-Erweiterung (`/api/extension/updates.xml`, signierte CRX aus dem Container `extension`), für die Verteilung per Intune |
 
@@ -25,7 +27,7 @@ cd dotnet && dotnet test --solution Bfs.Seed.slnx
 cd web && npm install && npm run build && npm test
 ```
 
-Die Integrationstests von `Bfs.Seed.Storage` laufen gegen Azurite (`npm install -g azurite`, dann `azurite --inMemoryPersistence --skipApiVersionCheck`). Ohne Azurite werden sie übersprungen, in der CI (`SEED_REQUIRE_AZURITE=true`) schlagen sie fehl.
+Die Integrationstests von `Bfs.Seed.Storage` laufen gegen Azurite (`npm install -g azurite`, dann `azurite --inMemoryPersistence --skipApiVersionCheck`). Ohne Azurite werden sie übersprungen, in der CI (`SEED_REQUIRE_AZURITE=true`) schlagen sie fehl. Die Tests der Stores laufen auf Fakes im Speicher; gegen Azurite und einen lokalen FTPS-Server nur auf Wunsch (`SENTINEL_STORAGE_AZURITE`, `SENTINEL_STORAGE_FTPS`, siehe [Tests von Bfs.Seed.Storage](dotnet/tests/Bfs.Seed.Storage.Tests/README.md)).
 
 ## Veröffentlichen
 

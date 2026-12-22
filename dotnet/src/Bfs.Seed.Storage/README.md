@@ -1,6 +1,6 @@
 # Bfs.Seed.Storage
 
-Datenhaltung für Azure Functions (dotnet-isolated) in Projekten aus [Sentinel Seed](https://github.com/blackforestsentinel/seed-template): Clients für Table, Blob und Queue auf dem eigenen Storage Account des Projekts, ein schlankes Table-Repository mit ETag und Hilfen für die Trennung der Daten je Person oder Tenant.
+Datenhaltung für Azure Functions (dotnet-isolated) in Projekten aus [Sentinel Seed](https://github.com/blackforestsentinel/seed-template): Clients für Table, Blob und Queue auf dem eigenen Storage Account des Projekts, typisierte Stores mit Transaktionen, Indizes, Abfragen, Dateien, Jobs und Backups, ein schlankes Table-Repository mit ETag und Hilfen für die Trennung der Daten je Person oder Tenant.
 
 ```csharp
 var builder = FunctionsApplication.CreateBuilder(args);
@@ -10,6 +10,33 @@ builder.AddSeedStorage();
 builder.Services.AddSeedTable<JobStatus>("jobs");
 builder.Build().Run();
 ```
+
+## Typisierte Stores
+
+Für neue Projekte der empfohlene Weg: Records statt `ITableEntity`, Schlüssel und Indizes per Deklaration, Schreiben mit ETag, Transaktionen je Partition, Abfragen mit Paging, Dateien in Blob Storage, Jobs mit Outbox und Wiederholungen, Locks, Zähler, Sequenzen, Ablauf, Migrationen und Backups. Die Stores laufen auf den Clients und der Verbindung `SeedStorage` dieses Pakets.
+
+```csharp
+public sealed record Note(string Owner, string Id, string Text);
+
+builder.AddSeedStorage();
+builder.Services.AddSentinelStorage();
+builder.Services.AddStore<Note>("notes", s => s.Partition(n => n.Owner).Key(n => n.Id));
+
+// in einer Function: IStore<Note> notes
+await notes.AddAsync(new Note(SeedPartitionKeys.ForUser(user), Guid.NewGuid().ToString("N"), "Hallo"));
+var mine = notes.In(SeedPartitionKeys.ForUser(user));
+var note = await mine.GetAsync(id);
+await mine.ModifyAsync(id, n => n with { Text = "Neu" });
+```
+
+Dokumentation (englisch): [Übersicht mit allen Funktionen](https://github.com/blackforestsentinel/seed-packages/blob/main/dotnet/src/Bfs.Seed.Storage/docs/stores.md), [Developer Guide](https://github.com/blackforestsentinel/seed-packages/blob/main/dotnet/src/Bfs.Seed.Storage/docs/developer-guide.html) mit Beispielen, [Regeln (SPEC)](https://github.com/blackforestsentinel/seed-packages/blob/main/dotnet/src/Bfs.Seed.Storage/docs/SPEC.md), [Backup-Design](https://github.com/blackforestsentinel/seed-packages/blob/main/dotnet/src/Bfs.Seed.Storage/docs/BACKUP-DESIGN.md).
+
+Dazu gibt es zwei Pakete:
+
+- **`Bfs.Seed.Storage.Testing`:** Table, Blob und Queue im Speicher mit der Semantik und den Grenzen von Azure Storage, steuerbarer Uhr, Fehlerinjektion und einem Job-Host für Tests (`AddSentinelStorageInMemory()`), ohne Azurite.
+- **`Bfs.Seed.Storage.Ftps`:** Backup-Repository auf einem Dateiserver per explizitem FTPS (`AddFtpsBackupRepository`).
+
+Die Tabellen, Container und Queues der Stores und der Bibliothek selbst (`sentinelmigrations`, `sentinelfiles`, `sentinel-files`, `sentinel-overflow`, bei Bedarf `sentinellocks`, `sentinelcounters`, `sentinelfailedjobs`) gehören in Azure unter `storage:` in `project.yaml`; `IStorageManifest.Describe()` listet sie.
 
 ## Verbindung `SeedStorage`
 
@@ -37,6 +64,8 @@ Tabellen, Queues und Container legt in Azure Terraform aus `project.yaml` an; ei
 `AddSeedStorage()` registriert `SeedStorageClients` sowie `TableServiceClient`, `BlobServiceClient` und `QueueServiceClient`. `SeedStorageClients.GetTableAsync`, `GetContainerAsync` und `GetQueueAsync` liefern die Clients einzelner Tabellen, Container und Queues. Wer die Clients ohne Dependency Injection braucht, erzeugt sie mit `SeedStorageClientFactory`.
 
 ## Table-Repository mit ETag
+
+Die ältere, schlanke Schicht für Entitäten mit `ITableEntity`; für neuen Code die typisierten Stores oben.
 
 `AddSeedTable<T>("jobs")` registriert `ISeedTableRepository<T>` für eine Entität mit `ITableEntity`:
 

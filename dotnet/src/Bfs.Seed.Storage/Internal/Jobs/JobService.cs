@@ -246,6 +246,7 @@ internal sealed class JobService(StorageCore core, IServiceScopeFactory scopes) 
                 // J-18: a legacy job the additive form cannot carry. Its text sent again would start over at attempt 1, forever.
             }
 
+            Exception? giveUpFailure = null;
             try
             {
                 await type.GiveUpAsync(handler, job, context, exception, cancellationToken);
@@ -254,12 +255,20 @@ internal sealed class JobService(StorageCore core, IServiceScopeFactory scopes) 
             {
                 throw;
             }
-            catch (Exception)
+            catch (Exception failure)
             {
                 // J-6: does not prevent recording.
+                giveUpFailure = failure;
             }
 
             var error = problem is null ? exception.ToString() : $"No retry could be sent: {problem}{Environment.NewLine}{exception}";
+            if (giveUpFailure is not null)
+            {
+                // Each gets its share, so that a long exception of the handler does not cut off the other.
+                var note = Clean($"{Environment.NewLine}GiveUpAsync failed too: {giveUpFailure}", MaxErrorLength / 2);
+                error = Clean(error, MaxErrorLength - note.Length) + note;
+            }
+
             await RecordAsync(message, envelope, isPermanent ? FailureReason.Permanent : FailureReason.AttemptsExhausted, error, attempt, cancellationToken);
             return JobOutcome.Failed;
         }

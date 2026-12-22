@@ -432,6 +432,29 @@ public abstract class JobTests(StorageEnvironment environment) : JobTestBase(env
     }
 
     [StorageTheory]
+    [InlineData(10, 10)]
+    [InlineData(50_000, 10)]
+    [InlineData(10, 50_000)]
+    [InlineData(50_000, 50_000)]
+    [Trait("Rule", "J-6")]
+    public async Task The_entry_tells_the_exception_from_GiveUp_behind_that_of_the_handler(int handlerLength, int giveUpLength)
+    {
+        var script = new JobScript
+        {
+            OnHandle = (_, _, _) => throw new PermanentJobException("handler failed " + new string('h', handlerLength)),
+            OnGiveUp = (_, _, _) => throw new InvalidOperationException("give-up failed " + new string('g', giveUpLength)),
+        };
+        await JobHost(new JobScript()).Jobs.EnqueueAsync(new Email("a", "b"));
+
+        await RunQueueAsync(JobHost(script));
+
+        var error = Assert.Single(await AllFailedAsync(JobHost(new JobScript()))).Error!;
+        var (handler, giveUp) = (error.IndexOf("handler failed", StringComparison.Ordinal), error.IndexOf("give-up failed", StringComparison.Ordinal));
+        Assert.True(handler >= 0 && giveUp > handler, $"Both exceptions are told, that of the handler first: {handler}, {giveUp}.");
+        Assert.True(error.Length <= 30_000, $"At most 30,000 characters: {error.Length}.");
+    }
+
+    [StorageTheory]
     [InlineData(1)]
     [InlineData(MaxAttempts)]
     [Trait("Rule", "J-6")]

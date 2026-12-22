@@ -460,6 +460,33 @@ public abstract class ExpiryTests(StorageEnvironment environment) : StorageTest(
         Check.Equal(1, await App.PurgeAsync(), "Now s.");
         Check.Equal(0, (await RawRowsAsync()).Count, "Nothing is left.");
     }
+
+    [StorageFact]
+    [Trait("Rule", "E-2")]
+    [Trait("Rule", "Q-17")]
+    public async Task Numbered_pages_over_an_index_neither_show_nor_count_expired_records()
+    {
+        foreach (var (id, expires) in new[] { ("a", Hour), ("b", 3 * Hour), ("c", Hour), ("d", 3 * Hour), ("e", 3 * Hour) })
+            await Store.AddAsync(Create("ann", id, In(expires)));
+        Time.Advance(Hour);
+
+        foreach (var (query, name) in new[]
+        {
+            (Store.In("ann").Query().Where(s => s.Tag == "t"), "in key order"),
+            (Store.In("ann").Query().OrderBy(s => s.Tag), "in index order"),
+        })
+        {
+            var first = await query.PageAtAsync(1, 2);
+            var second = await query.PageAtAsync(2, 2);
+            var open = await query.PageAtAsync(1, 2, withTotal: false);
+
+            Check.Sequence(["ann/b", "ann/d"], first.Items.Select(Name), $"Page 1 {name} is full.");
+            Check.Sequence(["ann/e"], second.Items.Select(Name), $"Page 2 {name}.");
+            Check.Equal(3, first.TotalCount, $"The total {name}.");
+            Check.Equal(2, first.PageCount, $"The pages {name}.");
+            Check.Sequence(["ann/b", "ann/d"], open.Items.Select(Name), $"Page 1 {name} without a total.");
+        }
+    }
 }
 
 public sealed class ExpiryTests_Fake() : ExpiryTests(new FakeEnvironment());

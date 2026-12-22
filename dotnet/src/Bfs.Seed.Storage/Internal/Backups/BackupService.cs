@@ -207,7 +207,7 @@ internal sealed partial class BackupService : IBackups
         {
             var id = name[Layout.Snapshots.Length..^Layout.ManifestFile.Length];
             var (found, manifest) = await access.ReadAsync(name, cancellationToken) is { } content ? ManifestFile.Read(content) : (ManifestState.Incomplete, null);
-            if (found == ManifestState.Valid && manifest!.SnapshotId == id && manifest.Format <= Layout.FormatVersion)
+            if (found == ManifestState.Valid && manifest!.SnapshotId == id && manifest.Format <= Layout.FormatWithAppendBlobs)
                 set.Valid.Add(manifest);
             else if (found == ManifestState.Incomplete)
                 set.Incomplete.Add(id);
@@ -223,7 +223,7 @@ internal sealed partial class BackupService : IBackups
         if (!Layout.IsSnapshotId(snapshotId) || await access.ReadAsync(Layout.Manifest(snapshotId), cancellationToken) is not { } content)
             return null;
         var (found, manifest) = ManifestFile.Read(content);
-        if (found == ManifestState.Damaged || (manifest is not null && manifest.Format > Layout.FormatVersion))
+        if (found == ManifestState.Damaged || (manifest is not null && manifest.Format > Layout.FormatWithAppendBlobs))
             throw new BackupRepositoryException($"The manifest of snapshot {snapshotId} is damaged or of a newer format.");
         return manifest?.SnapshotId == snapshotId ? manifest : null;
     }

@@ -896,6 +896,12 @@ await backups.PruneAsync(new PruneOptions(DryRun: false));   // the default is a
   declared names, so a snapshot of prod can be restored by an app with the prefix of staging into staging.
 - **Raw files.** `RawFileContainers` are backed up and restored whole. No record says which files must be there, so without
   the write stop a record can name a raw file that was replaced or deleted before it was copied.
+- **Append blobs.** Logs written with `AppendBlobClient` come back as append blobs, as long as they were when the run listed them.
+  Each snapshot stores a log that has grown as a whole again; rotate large ones. Page blobs are not backed up: a run warns
+  with `BlobsLeftOut` and their number. Releases before 0.14.0 cannot read a snapshot with append blobs, and prune
+  nothing while there is one: update every instance that uses the repository.
+- **A long first backup.** With a `TimeBudget` it can take several nights. Until the first snapshot exists, a prune keeps what was copied
+  (at most for `MaxAge`). If a later addition takes more than `SweepGrace` (48 hours) over several runs, raise that.
 - **Sequences.** After a restore a sequence goes on beyond every number a restored record uses. Numbers handed out
   after the snapshot are handed out again unless you restore with `RestoreOptions.SequenceJump`.
 - **Tests.** After `AddSentinelStorageInMemory()` (package Testing), `AddBackups()` works on the in-memory account;

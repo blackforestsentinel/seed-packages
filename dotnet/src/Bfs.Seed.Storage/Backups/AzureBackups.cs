@@ -104,6 +104,12 @@ public sealed class AzureBlobBackupRepository : IBackupRepository, IBackupBlobCo
 /// <summary><see cref="IBackupSource"/> on the storage account behind <see cref="SeedStorageClients"/>.</summary>
 public sealed class AzureBackupSource : IBackupSource
 {
+    private const long AppendBlobReadBytes = 4 * 1024 * 1024;
+    private const int AppendBlobReadAttempts = 10;
+    private const int RestoredAppendBlocks = 10_000;
+    private const long MinAppendBlockBytes = 4 * 1024 * 1024;
+    private const long MaxAppendBlockBytes = 100 * 1024 * 1024;
+
     private static readonly TimeSpan CopyLinkLifetime = TimeSpan.FromHours(1);
 
     private readonly SeedStorageClients clients;
@@ -155,13 +161,19 @@ public sealed class AzureBackupSource : IBackupSource
                 }
 
                 var (blob, properties) = (blobs.Current, blobs.Current.Properties);
-                if (properties.BlobType is null or BlobType.Block)
+                yield return new BlobEntry(
+                    blob.Name, properties.ETag ?? default, properties.ContentLength ?? 0, properties.ContentType, NullIfEmpty(properties.ContentEncoding),
+                    NullIfEmpty(properties.ContentDisposition), NullIfEmpty(properties.CacheControl),
+                    blob.Metadata is { Count: > 0 } ? new Dictionary<string, string>(blob.Metadata) : null)
                 {
-                    yield return new BlobEntry(
-                        blob.Name, properties.ETag ?? default, properties.ContentLength ?? 0, properties.ContentType, NullIfEmpty(properties.ContentEncoding),
-                        NullIfEmpty(properties.ContentDisposition), NullIfEmpty(properties.CacheControl),
-                        blob.Metadata is { Count: > 0 } ? new Dictionary<string, string>(blob.Metadata) : null);
-                }
+                    Kind = properties.BlobType switch
+                    {
+                        BlobType.Append => BlobKind.Append,
+                        BlobType.Page => BlobKind.Page,
+                        _ => BlobKind.Block,
+                    },
+                    CreatedAt = properties.CreatedOn,
+                };
             }
         }
     }
@@ -179,6 +191,33 @@ public sealed class AzureBackupSource : IBackupSource
         {
             return null;
         }
+    }
+
+    /// <inheritdoc />
+    public async Task<Stream?> OpenReadAsync(string container, BlobEntry entry, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (entry.Kind != BlobKind.Append)
+            return await OpenReadAsync(container, entry.Name, entry.ETag, cancellationToken);
+
+        // BK-68: whatever is appended meanwhile, the bytes up to the listed size stay as they are.
+        var blob = clients.Blobs.GetBlobContainerClient(container).GetBlobClient(entry.Name);
+        try
+        {
+            if (entry.Size == 0)
+            {
+                // An empty range cannot be asked for.
+                var now = (await blob.GetPropertiesAsync(cancellationToken: cancellationToken)).Value;
+                return IsSameAppendBlob(entry, now.ETag, now.BlobType, now.CreatedOn) ? new MemoryStream([], writable: false) : null;
+            }
+
+        }
+        catch (RequestFailedException exception) when (exception.Status == 404)
+        {
+            return null;
+        }
+
+        return await ReadAppendedAsync(blob, entry, 0, cancellationToken) is { } start ? new AppendBlobStream(blob, entry, start) : null;
     }
 
     /// <inheritdoc />
@@ -201,20 +240,136 @@ public sealed class AzureBackupSource : IBackupSource
     public async Task WriteBlobAsync(string container, BlobEntry entry, Stream content, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        var blob = (await clients.GetContainerAsync(container, cancellationToken)).GetBlobClient(entry.Name);
-        var options = new BlobUploadOptions
+        ArgumentNullException.ThrowIfNull(content);
+        var target = await clients.GetContainerAsync(container, cancellationToken);
+        var headers = new BlobHttpHeaders
         {
-            HttpHeaders = new BlobHttpHeaders
-            {
-                ContentType = entry.ContentType,
-                ContentEncoding = entry.ContentEncoding,
-                ContentDisposition = entry.ContentDisposition,
-                CacheControl = entry.CacheControl,
-            },
-            Metadata = entry.Metadata is null ? null : new Dictionary<string, string>(entry.Metadata),
+            ContentType = entry.ContentType,
+            ContentEncoding = entry.ContentEncoding,
+            ContentDisposition = entry.ContentDisposition,
+            CacheControl = entry.CacheControl,
         };
-        await blob.UploadAsync(content, options, cancellationToken);
+        var metadata = entry.Metadata is null ? null : new Dictionary<string, string>(entry.Metadata);
+        switch (entry.Kind)
+        {
+            case BlobKind.Block:
+                await target.GetBlobClient(entry.Name).UploadAsync(content, new BlobUploadOptions { HttpHeaders = headers, Metadata = metadata }, cancellationToken);
+                break;
+            case BlobKind.Append:
+                var blob = target.GetAppendBlobClient(entry.Name);
+
+                // Replaces what an interrupted restore left, so its content starts over.
+                await blob.CreateAsync(new AppendBlobCreateOptions { HttpHeaders = headers, Metadata = metadata }, cancellationToken);
+                await AppendAsync(blob, content, entry.Size, cancellationToken);
+                break;
+            default:
+                throw new NotSupportedException($"{container}/{entry.Name}: a blob of kind {entry.Kind} cannot be restored.");
+        }
     }
+
+    /// <summary>Appends the content in blocks. Each names the position it belongs to, so that a request the SDK repeats adds nothing twice.</summary>
+    private static async Task AppendAsync(AppendBlobClient blob, Stream content, long size, CancellationToken cancellationToken)
+    {
+        // An append blob has at most 50,000 blocks, and the app needs most of them to go on appending.
+        var buffer = new byte[Math.Clamp(size / RestoredAppendBlocks + 1, MinAppendBlockBytes, MaxAppendBlockBytes)];
+        var position = 0L;
+        while (await content.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, cancellationToken) is var read and > 0)
+        {
+            try
+            {
+                using var block = new MemoryStream(buffer, 0, read, writable: false);
+                await blob.AppendBlockAsync(block, new AppendBlobAppendBlockOptions { Conditions = new AppendBlobRequestConditions { IfAppendPositionEqual = position } }, cancellationToken);
+            }
+            catch (RequestFailedException exception) when (exception.Status == 412)
+            {
+                // The answer of the first request may have been lost: then the block is there.
+                if ((await blob.GetPropertiesAsync(cancellationToken: cancellationToken)).Value.ContentLength != position + read)
+                    throw;
+            }
+
+            position += read;
+        }
+    }
+
+    /// <summary>
+    /// The next bytes of an append blob up to its listed size; null when it is no longer the blob that was listed. The service can
+    /// break off a read of a blob that is written to, and the SDK resumes only the version it began with; so the reads are
+    /// short, and one that failed for that reason is repeated.
+    /// </summary>
+    private static async Task<byte[]?> ReadAppendedAsync(BlobClient blob, BlobEntry entry, long position, CancellationToken cancellationToken)
+    {
+        var length = Math.Min(AppendBlobReadBytes, entry.Size - position);
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var found = (await blob.DownloadContentAsync(new BlobDownloadOptions { Range = new HttpRange(position, length) }, cancellationToken)).Value;
+                return IsSameAppendBlob(entry, found.Details.ETag, found.Details.BlobType, found.Details.CreatedOn) && found.Content.ToMemory().Length == length
+                    ? found.Content.ToArray()
+                    : null;
+            }
+            catch (RequestFailedException exception) when (exception.Status is 404 or 416)
+            {
+                // Gone, or created again and shorter than it was.
+                return null;
+            }
+            catch (RequestFailedException exception) when (exception.Status is 409 or 412 && attempt < AppendBlobReadAttempts)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>The listed state of an append blob, read piece by piece, however long the reader takes between two of them.</summary>
+    private sealed class AppendBlobStream(BlobClient blob, BlobEntry entry, byte[] start) : Stream
+    {
+        private byte[] piece = start;
+        private int used;
+        private long position = start.Length;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (used == piece.Length && position < entry.Size)
+            {
+                piece = await ReadAppendedAsync(blob, entry, position, cancellationToken)
+                    ?? throw new IOException($"The append blob {entry.Name} was replaced or deleted while it was read.");
+                (position, used) = (position + piece.Length, 0);
+            }
+
+            var count = Math.Min(buffer.Length, piece.Length - used);
+            piece.AsMemory(used, count).CopyTo(buffer);
+            used += count;
+            return count;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private static bool IsSameAppendBlob(BlobEntry entry, ETag etag, BlobType type, DateTimeOffset createdOn) =>
+        etag == entry.ETag || (type == BlobType.Append && (entry.CreatedAt is not { } created || createdOn == default || createdOn == created));
 
     private static string? NullIfEmpty(string? text) => string.IsNullOrEmpty(text) ? null : text;
 }

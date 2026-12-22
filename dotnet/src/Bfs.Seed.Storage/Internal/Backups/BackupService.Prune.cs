@@ -107,7 +107,13 @@ internal sealed partial class BackupService
             .Where(o => !needed.Contains(o.Name))
             .Concat((await access.ListAsync(Layout.Snapshots, cancellationToken)).Where(o => !valid.Any(folder => o.Name.StartsWith(folder, StringComparison.Ordinal))))
             .ToList();
-        var sweep = garbage.Where(o => o.LastModified is { } written && Now - written >= options.SweepGrace).ToList();
+
+        // BK-70: before the first snapshot, segments and blobs are the work of runs that go on where the last one ended. They
+        // stay until a snapshot names them, but not beyond the time a deletion promise allows (BK-27).
+        var hasSnapshot = snapshots.Valid.Count > 0;
+        bool IsDue(BackupObject item) => item.LastModified is { } written && Now - written >= options.SweepGrace
+            && (hasSnapshot || item.Name.StartsWith(Layout.Snapshots, StringComparison.Ordinal) || (options.Retention.MaxAge is { } maxAge && Now - written >= maxAge));
+        var sweep = garbage.Where(IsDue).ToList();
         if (garbage.Count(o => o.LastModified is null) is > 0 and var ageless)
             warnings.Add(new(BackupWarningCode.NotSwept, $"{ageless} unreferenced object(s) stay because the repository does not tell their age."));
 

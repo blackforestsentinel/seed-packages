@@ -70,7 +70,7 @@ internal sealed partial class BackupService
     }
 
     /// <summary>What follows the passes: volatile tables and the containers.</summary>
-    private sealed record Completion(List<TableCapture> VolatileTables, List<ManifestContainer> Containers, List<BackupWarning> Missing);
+    private sealed record Completion(List<TableCapture> VolatileTables, List<ManifestContainer> Containers, List<BackupWarning> Missing, bool HasAppendBlobs);
 
     private sealed class Run(BackupService service, BackupRunOptions runOptions, RepositoryAccess access)
     {
@@ -80,6 +80,7 @@ internal sealed partial class BackupService
         private readonly ConcurrentDictionary<string, bool> written = new(StringComparer.Ordinal);
         private readonly Dictionary<string, long> trusted = new(StringComparer.Ordinal);
         private readonly Dictionary<string, HashSet<string>> listedBefore = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, int> leftOut = new(StringComparer.Ordinal);
         private readonly SemaphoreSlim lockGate = new(1);
         private readonly BackupOptions options = service.options;
         private RepositoryLock? held;
@@ -113,7 +114,10 @@ internal sealed partial class BackupService
 
             // BK-46: what takes long happens before the capture, and its work survives a run that ends early.
             if (!await PreCopyAsync(containers, cancellationToken))
+            {
+                ReportLeftOut();
                 return Result(BackupStatus.Incomplete, null);
+            }
 
             var stable = tables.Where(t => !t.IsVolatile).ToList();
             var (last, previous, completion, isConsistent, isQuiesced) = await CaptureAsync(stable, tables, containers, existingContainers, cancellationToken);
@@ -130,8 +134,10 @@ internal sealed partial class BackupService
                 warnings.AddRange(completion.Missing);
             }
 
+            ReportLeftOut();
             var manifest = new Manifest
             {
+                Format = completion.HasAppendBlobs ? Layout.FormatWithAppendBlobs : Layout.FormatVersion,
                 Library = typeof(BackupService).Assembly.GetName().Version?.ToString() ?? "",
                 SnapshotId = Layout.NewSnapshotId(last.StartedAt),
                 SourceId = options.SourceId,
@@ -275,10 +281,22 @@ internal sealed partial class BackupService
         private async Task<Dictionary<string, BlobEntry>> ListSourceAsync(string container, CancellationToken cancellationToken)
         {
             var entries = new Dictionary<string, BlobEntry>(StringComparer.Ordinal);
+            var others = 0;
             await foreach (var entry in service.source.ListBlobsAsync(container, cancellationToken))
-                entries[entry.Name] = entry;
+            {
+                if (entry.Kind is BlobKind.Block or BlobKind.Append)
+                    entries[entry.Name] = entry;
+                else
+                    others++;
+            }
+
+            leftOut[container] = others;
             return entries;
         }
+
+        /// <summary>BK-69: what the last listing of each container held that no backup covers.</summary>
+        private void ReportLeftOut() => warnings.AddRange(leftOut.Where(c => c.Value > 0).OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => new BackupWarning(
+            BackupWarningCode.BlobsLeftOut, $"{c.Value} blob(s) of container {c.Key} are not backed up: page blobs are not supported.", c.Key)));
 
         /// <summary>Copies what the repository lacks. False when the time budget ended first (BK-47).</summary>
         private async Task<bool> PreCopyAsync(List<ContainerScope> containers, CancellationToken cancellationToken)
@@ -343,7 +361,7 @@ internal sealed partial class BackupService
                         await access.DeleteAsync(name, token);
                 }
 
-                return await access.WriteAsync(name, entry.Size, t => service.source.OpenReadAsync(container, entry.Name, entry.ETag, t), token);
+                return await access.WriteAsync(name, entry.Size, t => service.source.OpenReadAsync(container, entry, t), token);
             }, cancellationToken) >= 0;
         }
 
@@ -474,6 +492,7 @@ internal sealed partial class BackupService
 
             var missing = new List<BackupWarning>();
             var result = new List<ManifestContainer>();
+            var hasAppendBlobs = false;
             foreach (var container in containers)
             {
                 var isMissing = existingContainers is not null && !existingContainers.Contains(container.Physical);
@@ -514,6 +533,7 @@ internal sealed partial class BackupService
                 }
 
                 var captured = wanted.Where(e => !failed.Contains(e.Name)).OrderBy(e => e.Name, StringComparer.Ordinal).ToList();
+                hasAppendBlobs |= captured.Any(e => e.Kind == BlobKind.Append);
                 var names = captured.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
                 missing.AddRange(required.Where(name => !names.Contains(name)).Order(StringComparer.Ordinal).Select(name => new BackupWarning(
                     BackupWarningCode.MissingBlob, "A captured row names this blob, but it could not be captured.", $"{container.Name}/{name}")));
@@ -529,7 +549,7 @@ internal sealed partial class BackupService
                 result.Add(new ManifestContainer(container.Name, container.Role, isMissing, captured.Count, captured.Sum(e => e.Size), writer.Segments, container.Physical));
             }
 
-            return new Completion(volatileTables, result, missing);
+            return new Completion(volatileTables, result, missing, hasAppendBlobs);
         }
 
         // Write stop

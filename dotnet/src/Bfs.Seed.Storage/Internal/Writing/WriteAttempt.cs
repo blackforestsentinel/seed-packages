@@ -533,7 +533,7 @@ internal sealed class WriteAttempt(
     /// </summary>
     private async Task ListExpiriesAsync(CancellationToken cancellationToken)
     {
-        var listed = writes.Where(w => w is { Expires: not null, IsNoOp: false } && (w.Current is null || ExpiryModel.Stored(w.Current.Row) != w.Expires)).ToList();
+        var listed = writes.Where(w => w is { Expires: not null, IsNoOp: false, Model.Expiry.IsScanned: false } && !IsListed(w)).ToList();
         if (listed.Count == 0)
             return;
         var now = core.Now;
@@ -544,6 +544,10 @@ internal sealed class WriteAttempt(
                 await core.Backend.ExecuteAsync(table, [.. chunk.Select(w => ExpiryRows.Upsert(w.Model, partitionKey, w.Request.RowKey, w.Expires!.Value, now))], cancellationToken);
         }
         listed.ForEach(w => w.ExpiryListedAt = now);
+
+        // Only where column and property agree is the row certain to be there: purging drops it if the property says otherwise (E-11).
+        static bool IsListed(RecordWrite write) => write.Current is { Row: var row }
+            && ExpiryModel.Stored(row) == write.Expires && write.Model.Expiry!.Of(write.Model, row) == write.Expires;
     }
 
     /// <summary>I-11, and the same for files and expiry rows: whatever took long since they were written must not let them run out.</summary>

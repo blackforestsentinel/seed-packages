@@ -51,6 +51,19 @@ public sealed class CounterTests
     }
 
     [Fact]
+    public async Task Delete_by_scope_and_prefix()
+    {
+        foreach (var scope in new[] { "t-4|a", "t-4|b", "t-42|a" })
+            await Counters.AddAsync(new CounterKey("n", scope), 1, null, "op");
+
+        await Assert.ThrowsAsync<ArgumentException>(() => Counters.DeleteByScopePrefixAsync("n", ""));
+        Assert.Equal(1, await Counters.DeleteAsync("n", "t-4|a"));
+        Assert.Equal(1, await Counters.DeleteByScopePrefixAsync("n", "t-4|"));
+        Assert.Equal(0, await Counters.DeleteByScopePrefixAsync("n", "t-4|"));
+        Assert.Equal(2, Rows.Count);
+    }
+
+    [Fact]
     public async Task Windows_are_aligned_in_utc()
     {
         var at = new DateTimeOffset(2026, 12, 17, 13, 45, 30, TimeSpan.FromHours(2)); // 11:45:30 UTC, a Thursday

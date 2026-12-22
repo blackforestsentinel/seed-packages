@@ -35,7 +35,7 @@ internal sealed class Reindexer(StorageCore core, StoreModel model, Func<Cancell
         lastRenewal = core.Now;
         var claims = await HashesAsync(Claims(cancellationToken));
         var listings = await HashesAsync(Listings(cancellationToken));
-        expiries = model.Expiry is null ? null : await HashesAsync(PartitionRows(model.ExpiryPartition, null, cancellationToken));
+        expiries = model.Expiry is null or { IsScanned: true } ? null : await HashesAsync(PartitionRows(model.ExpiryPartition, null, cancellationToken));
         var globalRows = new HashSet<UInt128>();
         foreach (var index in model.GlobalIndexes)
             globalRows.UnionWith(await HashesAsync(PartitionRows(index.GlobalPartition, null, cancellationToken)));
@@ -200,8 +200,8 @@ internal sealed class Reindexer(StorageCore core, StoreModel model, Func<Cancell
         }
 
         // E-7: records from before the expiry was declared get the row that lets purging find them. Rows are only ever added
-        // here; those the records do not need any more are left to purging (E-5).
-        if (expiries is not null && model.Expiry!.Of(record.Row) is { } expires)
+        // here; those the records do not need any more are left to purging (E-5). A store that purges by scan has none (E-10).
+        if (expiries is not null && model.Expiry!.Of(model, record.Row) is { } expires)
         {
             var listing = ExpiryRows.Upsert(model, partitionKey, rowKey, expires, core.Now);
             if (!expiries.Contains(Hash(listing.PartitionKey, listing.RowKey, partitionKey, rowKey)))

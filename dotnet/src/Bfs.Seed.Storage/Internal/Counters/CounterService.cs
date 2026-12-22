@@ -16,6 +16,9 @@ internal sealed class CounterService(StorageCore core) : ICounters
 
     private const string Value = "Value";
     private const string Amount = "Amount";
+
+    /// <summary>C-12: the raw scope, only on rows whose key holds a hash of it.</summary>
+    private const string RawScope = "Scope";
     private const int MaxNameLength = 100;
     private const int MaxScopeLength = 400;
     private const int MaxOperationIdLength = 100;
@@ -170,27 +173,123 @@ internal sealed class CounterService(StorageCore core) : ICounters
         return count;
     }
 
-    /// <summary>Deletes rows of one partition and empties the list; returns the number of counters among the deleted rows.</summary>
-    private async Task<int> DeleteAsync(List<TableRow> rows, CancellationToken cancellationToken)
+    public async Task<int> DeleteAsync(string name, string scope, CancellationToken cancellationToken = default)
+    {
+        ValidateName(name);
+        if (scope is null || scope.Length > MaxScopeLength)
+            throw new ArgumentException($"A counter scope has 0 to {MaxScopeLength} characters.", nameof(scope));
+        var filter = new TableFilter.Or([
+            new TableFilter.Compare("RowKey", CompareOperator.Equal, CounterRow(scope)),
+            KeyInterval.Prefix(OperationPrefix(Scope(scope))).ToFilter("RowKey")]);
+        return await DeleteByPartitionAsync(await FindAsync(name, filter, cancellationToken), cancellationToken);
+    }
+
+    public async Task<int> DeleteByScopePrefixAsync(string name, string scopePrefix, CancellationToken cancellationToken = default)
+    {
+        ValidateName(name);
+        if (scopePrefix is null || scopePrefix.Length is 0 or > MaxScopeLength)
+            throw new ArgumentException($"A counter scope prefix has 1 to {MaxScopeLength} characters.", nameof(scopePrefix));
+
+        // Hashed scopes (";...") say nothing about their start: all of them are read and matched by their column.
+        var starts = new List<string> { "c,;", "o,;" };
+        var encoded = KeyText.Encode(scopePrefix);
+        if (encoded.Length <= MaxScopeLength)
+            starts.AddRange(["c," + encoded, "o," + encoded]);
+        var filter = new TableFilter.Or([.. starts.Select(s => KeyInterval.Prefix(s).ToFilter("RowKey"))]);
+        var rows = await FindAsync(name, filter, cancellationToken);
+
+        // One row with the column names the scope of a hash, also for rows of older releases, which have none.
+        var matching = rows
+            .Where(r => IsHashed(r.RowKey) && r.Columns.GetValueOrDefault(RawScope) is string raw && raw.StartsWith(scopePrefix, StringComparison.Ordinal))
+            .Select(r => ScopeOf(r.RowKey))
+            .ToHashSet(StringComparer.Ordinal);
+        rows.RemoveAll(r => IsHashed(r.RowKey) && !matching.Contains(ScopeOf(r.RowKey)));
+
+        // Rows without the column go first, so that after a failure the others still say what is left to delete.
+        var unnamed = rows.ToLookup(r => IsHashed(r.RowKey) && !r.Columns.ContainsKey(RawScope));
+        return await DeleteByPartitionAsync(unnamed[true], cancellationToken) + await DeleteByPartitionAsync(unnamed[false], cancellationToken);
+    }
+
+    /// <summary>The rows of all windows of a name that pass the filter, in key order.</summary>
+    private async Task<List<TableRow>> FindAsync(string name, TableFilter rowFilter, CancellationToken cancellationToken)
+    {
+        var partitions = KeyInterval.Prefix(NamePrefix(name)).ToFilter("PartitionKey");
+        var filter = new TableFilter.And([partitions, rowFilter]);
+        var rows = new List<TableRow>();
+        string? continuation = null;
+        do
+        {
+            var page = await core.Backend.QueryRowsAsync(Table, filter, 1000, continuation, cancellationToken);
+            rows.AddRange(page.Rows);
+            continuation = page.Continuation;
+        }
+        while (continuation is not null);
+
+        return rows;
+    }
+
+    private async Task<int> DeleteByPartitionAsync(IEnumerable<TableRow> rows, CancellationToken cancellationToken)
+    {
+        var count = 0;
+        foreach (var partition in rows.GroupBy(r => r.PartitionKey, StringComparer.Ordinal))
+            count += await DeleteAsync([.. partition], cancellationToken, guarded: true);
+        return count;
+    }
+
+    /// <summary>
+    /// Deletes rows of one partition and empties the list; returns the number of counters among the deleted rows. Guarded, a
+    /// counter changed since it was read is read again together with its operation ids, so that no id of an add made in
+    /// between outlives its counter; counters must come before their ids in the list.
+    /// </summary>
+    private async Task<int> DeleteAsync(List<TableRow> rows, CancellationToken cancellationToken, bool guarded = false)
     {
         var remaining = rows.ToList();
         rows.Clear();
+        var count = 0;
+        var conflicts = 0;
         while (remaining.Count > 0)
         {
+            var batch = remaining.GetRange(0, Math.Min(remaining.Count, RowSize.MaxOperations));
             try
             {
+                // After too many conflicts the counter goes whatever it holds, so that busy counters cannot keep the call going.
                 await core.Backend.ExecuteAsync(
-                    Table, [.. remaining.Select(r => new RowOperation(RowOperationKind.Delete, r.PartitionKey, r.RowKey, IfMatch: ETag.All))], cancellationToken);
-                return remaining.Count(r => IsCounterRow(r.RowKey));
+                    Table,
+                    [.. batch.Select(r => new RowOperation(
+                        RowOperationKind.Delete, r.PartitionKey, r.RowKey,
+                        IfMatch: guarded && conflicts < MaxConflicts && IsCounterRow(r.RowKey) ? r.ETag : ETag.All))],
+                    cancellationToken);
+                count += batch.Count(r => IsCounterRow(r.RowKey));
+                remaining.RemoveRange(0, batch.Count);
             }
-            catch (RowOperationException exception) when (exception.FailedIndex >= 0 && exception.FailedIndex < remaining.Count)
+            catch (RowOperationException exception) when (exception.FailedIndex >= 0 && exception.FailedIndex < batch.Count)
             {
-                // Gone already, by a parallel purge: the rest still has to go.
+                // Gone already, by a parallel purge or delete: the rest still has to go.
+                var failed = batch[exception.FailedIndex];
                 remaining.RemoveAt(exception.FailedIndex);
+                if (guarded && IsCounterRow(failed.RowKey)
+                    && await core.Backend.GetRowAsync(Table, failed.PartitionKey, failed.RowKey, cancellationToken) is { } current)
+                {
+                    conflicts++;
+                    var filter = new TableFilter.And([
+                        new TableFilter.Compare("PartitionKey", CompareOperator.Equal, current.PartitionKey),
+                        KeyInterval.Prefix(OperationPrefix(ScopeOf(current.RowKey))).ToFilter("RowKey")]);
+                    var listed = remaining.Select(r => r.RowKey).ToHashSet(StringComparer.Ordinal);
+                    string? continuation = null;
+                    do
+                    {
+                        var page = await core.Backend.QueryRowsAsync(Table, filter, 1000, continuation, cancellationToken);
+                        remaining.AddRange(page.Rows.Where(r => !listed.Contains(r.RowKey)));
+                        continuation = page.Continuation;
+                    }
+                    while (continuation is not null);
+
+                    remaining.Insert(0, current);
+                }
             }
         }
 
-        return 0;
+        return count;
     }
 
     private async Task<long> ReadAsync(CounterKey key, Window window, CancellationToken cancellationToken) =>
@@ -223,7 +322,7 @@ internal sealed class CounterService(StorageCore core) : ICounters
             if (value == current)
                 return (true, current);
 
-            var columns = new Dictionary<string, object> { [Value] = value };
+            var columns = Columns(key.Scope, Value, value);
             var operations = new List<RowOperation>
             {
                 row is null
@@ -231,7 +330,7 @@ internal sealed class CounterService(StorageCore core) : ICounters
                     : new RowOperation(RowOperationKind.Replace, partition, counterRow, columns, row.ETag),
             };
             if (operationRow is not null)
-                operations.Add(new RowOperation(RowOperationKind.Insert, partition, operationRow, new Dictionary<string, object> { [Amount] = amount }));
+                operations.Add(new RowOperation(RowOperationKind.Insert, partition, operationRow, Columns(key.Scope, Amount, amount)));
 
             try
             {
@@ -269,7 +368,7 @@ internal sealed class CounterService(StorageCore core) : ICounters
             var operations = new List<RowOperation>();
             if (row is not null)
             {
-                var columns = new Dictionary<string, object> { [Value] = Math.Max(0, ValueOf(row) - amount) };
+                var columns = Columns(key.Scope, Value, Math.Max(0, ValueOf(row) - amount));
                 operations.Add(new RowOperation(RowOperationKind.Replace, partition, counterRow, columns, row.ETag));
             }
 
@@ -287,6 +386,15 @@ internal sealed class CounterService(StorageCore core) : ICounters
             {
             }
         }
+    }
+
+    /// <summary>The columns of a counter or operation row; a hashed scope is kept in clear beside them (C-12).</summary>
+    private static Dictionary<string, object> Columns(string scope, string column, long value)
+    {
+        var columns = new Dictionary<string, object> { [column] = value };
+        if (Scope(scope).StartsWith(';'))
+            columns[RawScope] = scope;
+        return columns;
     }
 
     private static long Add(long value, long amount)
@@ -316,7 +424,14 @@ internal sealed class CounterService(StorageCore core) : ICounters
 
     /// <summary>At most 2 + 400 + 1 + 100 characters (L-1).</summary>
     private static string OperationRow(string scope, string operationId) =>
-        "o," + Scope(scope) + "," + KeyText.Shorten(KeyText.Encode(operationId), MaxOperationIdLength);
+        OperationPrefix(Scope(scope)) + KeyText.Shorten(KeyText.Encode(operationId), MaxOperationIdLength);
+
+    private static string OperationPrefix(string encodedScope) => "o," + encodedScope + ",";
+
+    /// <summary>The encoded or hashed scope in the key of a counter or operation row; it has no ','.</summary>
+    private static string ScopeOf(string rowKey) => rowKey.IndexOf(',', 2) is var end && end < 0 ? rowKey[2..] : rowKey[2..end];
+
+    private static bool IsHashed(string rowKey) => rowKey.AsSpan(2).StartsWith(";");
 
     private static bool IsCounterRow(string rowKey) => rowKey.StartsWith("c,", StringComparison.Ordinal);
 

@@ -61,6 +61,15 @@ public enum StorageCallKind
     /// <see cref="StorageCall.Writes"/> whether it also asks for writing.
     /// </summary>
     Probe,
+
+    /// <summary><see cref="IFileBackend.ReplaceAsync"/>: a raw file written with overwrite (SPEC F-35).</summary>
+    ReplaceFile,
+
+    /// <summary><see cref="IFileBackend.ReadPartAsync"/>: a read of a raw file.</summary>
+    ReadFilePart,
+
+    /// <summary><see cref="IFileBackend.CreateFileUrlAsync"/>: a link to a raw file. Not a request to the service.</summary>
+    FileUrl,
 }
 
 /// <summary>One call of a connection to the account, for the log and to choose faults.</summary>

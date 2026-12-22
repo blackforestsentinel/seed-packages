@@ -467,3 +467,7 @@ public sealed class ExpiryTests_Fake() : ExpiryTests(new FakeEnvironment());
 [Trait("Category", "Azurite")]
 public sealed class ExpiryTests_Azurite() : ExpiryTests(new AzuriteEnvironment());
 
+
+[Trait("Backend", "InMemory")]
+[Trait("Rule", "T-2")]
+public sealed class ExpiryTests_InMemory() : ExpiryTests(new InMemoryEnvironment());

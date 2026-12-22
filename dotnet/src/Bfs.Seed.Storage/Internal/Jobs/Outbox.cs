@@ -9,7 +9,8 @@ namespace Bfs.Seed.Storage.Internal;
 /// </summary>
 internal sealed record OutboxJob(string Queue, string Text, TimeSpan? Delay, TimeSpan? TimeToLive, string CheckQueue, string RowKey)
 {
-    public static OutboxJob Of(PreparedJob job, string rowKey) => new(job.Type.Queue, job.Text, job.Delay, job.TimeToLive, job.Type.Queue, rowKey);
+    public static OutboxJob Of(StorageCore core, PreparedJob job, string rowKey) =>
+        new(job.Type.Queue, job.Text, job.Delay, job.TimeToLive, JobMessages.CheckQueue(core, job.Type.Queue), rowKey);
 }
 
 /// <summary>

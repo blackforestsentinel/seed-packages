@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Web;
+using Azure;
 
 namespace Bfs.Seed.Storage.Tests;
 
@@ -12,6 +13,8 @@ public sealed partial class FakeFiles : IDisposable
 {
     private readonly Lock gate = new();
     private readonly Dictionary<(string Container, string Name), FakeFile> files = [];
+
+    private long versions;
 
     /// <summary>The clock for the time a file was written.</summary>
     public TimeProvider Time { get; set; } = TimeProvider.System;
@@ -51,9 +54,42 @@ public sealed partial class FakeFiles : IDisposable
     {
         lock (gate)
         {
-            file.LastModified = Time.GetUtcNow();
+            Stamp(file);
             return files.TryAdd((container, name), file);
         }
+    }
+
+    /// <summary>Puts a file in place of the one of that name, if there is one.</summary>
+    internal void Put(string container, string name, FakeFile file)
+    {
+        lock (gate)
+        {
+            Stamp(file);
+            files.Remove((container, name), out var old);
+            files.Add((container, name), file);
+            old?.Dispose();
+        }
+    }
+
+    internal BlobPart? ReadPart(string container, string name, long offset, int count, ETag? version)
+    {
+        lock (gate)
+        {
+            if (!files.TryGetValue((container, name), out var file))
+            {
+                return null;
+            }
+
+            return version is null || version == file.Version
+                ? new BlobPart(new BinaryData(file.Read(offset, count)), file.Length, file.Version)
+                : throw new IOException($"{container}/{name} has another version.");
+        }
+    }
+
+    private void Stamp(FakeFile file)
+    {
+        file.LastModified = Time.GetUtcNow();
+        file.Version = new ETag($"\"v{++versions}\"");
     }
 
     /// <summary>
@@ -225,6 +261,8 @@ internal sealed class FakeFile(string contentType) : IDisposable
 
     public DateTimeOffset LastModified { get; set; }
 
+    public ETag Version { get; set; }
+
     public long Length => content.Length;
 
     public async Task AppendAsync(ReadOnlyMemory<byte> part)
@@ -287,24 +325,7 @@ public sealed class FakeFileBackend(FakeFiles files, FakeConnection connection, 
                 throw new IOException($"{container}/{name} exists.");
             }
 
-            var file = new FakeFile(contentType);
-            try
-            {
-                var buffer = new byte[PartSize];
-                int read;
-                while ((read = await content.ReadAsync(buffer, cancellationToken)) > 0)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    await file.AppendAsync(buffer.AsMemory(0, read));
-                    PartReceived?.Invoke(file.Length);
-                }
-            }
-            catch
-            {
-                file.Dispose();
-                throw;
-            }
-
+            var file = await ReceiveAsync(content, contentType, cancellationToken);
             call.Bytes = file.Length;
             if (!files.TryAdd(container, name, file))
             {
@@ -314,6 +335,61 @@ public sealed class FakeFileBackend(FakeFiles files, FakeConnection connection, 
 
             return call.Bytes;
         }, cancellationToken);
+    }
+
+    public Task<long> ReplaceAsync(string container, string name, Stream content, string contentType, CancellationToken cancellationToken = default)
+    {
+        var call = new BackendCall { Kind = CallKind.FileReplace, Target = container, Name = name };
+        return connection.RunAsync(call, async () =>
+        {
+            FakeFiles.Validate(container, name);
+            if (string.IsNullOrWhiteSpace(contentType))
+            {
+                throw new BackendRejectedException("an upload without a content type");
+            }
+
+            var file = await ReceiveAsync(content, contentType, cancellationToken);
+            call.Bytes = file.Length;
+            files.Put(container, name, file);
+            return call.Bytes;
+        }, cancellationToken);
+    }
+
+    public Task<BlobPart?> ReadPartAsync(string container, string name, long offset, int count, ETag? version, CancellationToken cancellationToken = default) =>
+        RunAsync(new BackendCall { Kind = CallKind.FileReadPart, Target = container, Name = name, Offset = offset, Count = count }, () =>
+        {
+            if (offset < 0 || count <= 0)
+            {
+                throw new BackendRejectedException($"a read of {count} bytes at {offset}");
+            }
+
+            return files.ReadPart(container, name, offset, count, version);
+        }, cancellationToken);
+
+    public Task<Uri> CreateFileUrlAsync(string container, string name, DateTimeOffset expiresAt, DateTimeOffset? windowStart, CancellationToken cancellationToken = default) =>
+        RunAsync(new BackendCall { Kind = CallKind.FileUrl, Target = container, Name = name }, () => FakeFiles.Link("r", container, name, expiresAt), cancellationToken);
+
+    private async Task<FakeFile> ReceiveAsync(Stream content, string contentType, CancellationToken cancellationToken)
+    {
+        var file = new FakeFile(contentType);
+        try
+        {
+            var buffer = new byte[PartSize];
+            int read;
+            while ((read = await content.ReadAsync(buffer, cancellationToken)) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await file.AppendAsync(buffer.AsMemory(0, read));
+                PartReceived?.Invoke(file.Length);
+            }
+
+            return file;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
     }
 
     public Task<long?> GetSizeAsync(string container, string name, CancellationToken cancellationToken = default) =>

@@ -959,6 +959,255 @@ public abstract class CounterTests(StorageEnvironment environment) : StorageTest
         Check.Equal(20L, await Counters().GetAsync(key), "No add to the current window may be lost by the purge running alongside.");
     }
 
+    // C-11, C-12
+
+    private static readonly CounterWindow[] AllWindows = Enum.GetValues<CounterWindow>();
+
+    /// <summary>A scope prefix whose scopes are longer than 400 characters when encoded, so that their keys hold hashes.</summary>
+    private static readonly string LongPrefix = new string('|', 90) + "Ü/";
+
+    private async Task FillAsync(string name, string scope)
+    {
+        foreach (var window in AllWindows)
+        {
+            await Counters().AddAsync(new CounterKey(name, scope, window), 2, operationId: "op");
+        }
+    }
+
+    private async Task CheckAsync(string name, string scope, long expected, string because)
+    {
+        foreach (var window in AllWindows)
+        {
+            Check.Equal(expected, await Counters().GetAsync(new CounterKey(name, scope, window)), $"{because} ({name}, {Show(scope)}, {window})");
+        }
+    }
+
+    [StorageTheory]
+    [InlineData("a")]
+    [InlineData("")]
+    [InlineData("tenant/42|Ü")]
+    [Trait("Rule", "C-11")]
+    public async Task Delete_removes_every_window_of_one_scope_with_its_operation_ids_and_nothing_else(string scope)
+    {
+        await FillAsync("n", scope);
+        await Counters().AddAsync(new CounterKey("n", scope, CounterWindow.Day), 1, Now.AddDays(-3), "old");
+        (string Name, string Scope)[] others = [("n", scope + "b"), ("n", scope + ",x"), ("nx", scope), ("n,", scope), ("N", scope)];
+        foreach (var (name, other) in others)
+        {
+            await FillAsync(name, other);
+        }
+
+        Check.Equal(AllWindows.Length + 1, await Counters().DeleteAsync("n", scope), "One window of each kind and the old day.");
+
+        await CheckAsync("n", scope, 0, "Deleted.");
+        foreach (var (name, other) in others)
+        {
+            await CheckAsync(name, other, 2, "A neighbour stays.");
+            Check.Equal(2L, await Counters().AddAsync(new CounterKey(name, other), 2, operationId: "op"), "Its operation ids stay.");
+        }
+
+        foreach (var window in AllWindows)
+        {
+            Check.Equal(2L, await Counters().AddAsync(new CounterKey("n", scope, window), 2, operationId: "op"), "The id went with the window and counts again.");
+        }
+
+        Check.Equal(1L, await Counters().AddAsync(new CounterKey("n", scope, CounterWindow.Day), 1, Now.AddDays(-3), "old"), "The id of the old day counts again too.");
+    }
+
+    [StorageTheory]
+    [InlineData("tenant-4|", "tenant-4|u", "tenant-42|u")]
+    [InlineData("tenant-4|", "tenant-4|", "tenant-4")]
+    [InlineData("Ab", "Abc", "abc")]
+    [InlineData("a/", "a/b", "a.b")]
+    [InlineData("a", "a,b", "b")]
+    [InlineData("Größe", "Größe|1", "Grösse|1")]
+    [InlineData(";", ";a", "a;")]
+    [InlineData("~", "~1", "}1")]
+    [Trait("Rule", "C-12")]
+    public async Task Delete_by_prefix_compares_the_start_of_the_scope_ordinally(string prefix, string matching, string other)
+    {
+        await FillAsync("n", matching);
+        await FillAsync("n", other);
+        await FillAsync("nn", matching);
+
+        Check.Equal(AllWindows.Length, await Counters().DeleteByScopePrefixAsync("n", prefix), "Windows removed.");
+
+        await CheckAsync("n", matching, 0, "Starts with the prefix.");
+        await CheckAsync("n", other, 2, "Does not start with the prefix.");
+        await CheckAsync("nn", matching, 2, "Another name.");
+        Check.Equal(2L, await Counters().AddAsync(new CounterKey("n", matching), 2, operationId: "op"), "The id counts again.");
+        Check.Equal(0, await Counters().DeleteByScopePrefixAsync("never", prefix), "A name never written.");
+    }
+
+    [StorageFact]
+    [Trait("Rule", "C-11")]
+    [Trait("Rule", "C-12")]
+    public async Task Hashed_scopes_are_matched_by_the_column_their_rows_carry()
+    {
+        var (first, second, other, third) = (LongPrefix + "1", LongPrefix + "2", new string('|', 90) + "ü/1", new string('/', 400));
+        foreach (var scope in new[] { first, second, other, third })
+        {
+            await FillAsync("n", scope);
+        }
+
+        await FillAsync("n", "plain");
+        foreach (var row in await RawRowsAsync(Env.CountersTable))
+        {
+            var hashed = row.RowKey[2..].StartsWith(';');
+            Check.Equal(hashed, row.Columns.ContainsKey("Scope"), "Only rows with a hashed scope have the column.");
+            Check.Equal(hashed ? 2 : 1, row.Columns.Count, "Columns of the row.");
+        }
+
+        Check.Equal(AllWindows.Length, await Counters().DeleteAsync("n", third), "Exact delete of a hashed scope.");
+        Check.Equal(2 * AllWindows.Length, await Counters().DeleteByScopePrefixAsync("n", LongPrefix), "Both scopes behind the long prefix.");
+
+        await CheckAsync("n", first, 0, "Deleted.");
+        await CheckAsync("n", second, 0, "Deleted.");
+        await CheckAsync("n", other, 2, "Another start.");
+        await CheckAsync("n", "plain", 2, "Another start.");
+        Check.Equal(2L, await Counters().AddAsync(new CounterKey("n", first), 2, operationId: "op"), "The id counts again.");
+        Check.Equal(AllWindows.Length + 1, await Counters().DeleteByScopePrefixAsync("n", "|"), "A short prefix finds hashed scopes too.");
+    }
+
+    [StorageFact]
+    [Trait("Rule", "C-12")]
+    public async Task Delete_by_prefix_compares_characters_even_half_of_a_pair()
+    {
+        // Not a theory: a lone surrogate does not survive the serialization of test data.
+        await FillAsync("n", "x😀");
+        await FillAsync("n", "x");
+
+        Check.Equal(AllWindows.Length, await Counters().DeleteByScopePrefixAsync("n", "x\ud83d"), "The first half of the character is a prefix.");
+
+        await CheckAsync("n", "x", 2, "Stays.");
+    }
+
+    [StorageFact]
+    [Trait("Rule", "C-12")]
+    public async Task Rows_of_older_releases_without_the_column_go_when_another_row_names_their_scope()
+    {
+        var (known, unknown) = (LongPrefix + "known", LongPrefix + "unknown");
+        await FillAsync("n", known);
+        await FillAsync("n", unknown);
+        await RemoveColumnAsync(r => true);
+        // The next add writes the column again, here on one counter row only.
+        await Counters().TryAddAsync(new CounterKey("n", known), 1, 100);
+
+        Check.Equal(AllWindows.Length, await Counters().DeleteByScopePrefixAsync("n", LongPrefix), "All windows of the scope that one row names.");
+
+        await CheckAsync("n", known, 0, "Deleted.");
+        await CheckAsync("n", unknown, 2, "No row says what its scope is (the limit of C-12).");
+        Check.Equal(2L, await Counters().AddAsync(new CounterKey("n", known), 2, operationId: "op"), "Also the ids written without the column are gone.");
+        Check.Equal(AllWindows.Length, await Counters().DeleteAsync("n", unknown), "The exact scope finds it.");
+    }
+
+    private async Task RemoveColumnAsync(Func<TableRow, bool> match)
+    {
+        foreach (var row in (await RawRowsAsync(Env.CountersTable)).Where(match))
+        {
+            await Raw.ExecuteAsync(Env.CountersTable, [new RowOperation(RowOperationKind.Upsert, row.PartitionKey, row.RowKey,
+                row.Columns.Where(c => c.Key != "Scope").ToDictionary())]);
+        }
+    }
+
+    [StorageFact]
+    [Trait("Rule", "C-11")]
+    public async Task Delete_removes_operation_ids_whose_counter_row_is_gone()
+    {
+        var key = new CounterKey("n", "s", CounterWindow.Day);
+        await Counters().AddAsync(key, 3, operationId: "op");
+        var counter = (await RawRowsAsync(Env.CountersTable)).Single(r => r.RowKey.StartsWith("c,", StringComparison.Ordinal));
+        await Raw.ExecuteAsync(Env.CountersTable, [new RowOperation(RowOperationKind.Delete, counter.PartitionKey, counter.RowKey, IfMatch: Azure.ETag.All)]);
+
+        Check.Equal(0, await Counters().DeleteByScopePrefixAsync("n", "s"), "No window left to count.");
+
+        Check.Equal(0, (await RawRowsAsync(Env.CountersTable)).Count, "The id is removed.");
+    }
+
+    [StorageTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Rule", "C-11")]
+    [Trait("Rule", "C-12")]
+    public async Task Delete_removes_more_rows_than_fit_in_one_batch(bool byPrefix)
+    {
+        var key = new CounterKey("n", "t|1", CounterWindow.Total);
+        for (var i = 0; i < 130; i++)
+        {
+            await Counters().AddAsync(key, 1, operationId: $"op{i}");
+        }
+
+        for (var i = 0; i < 110; i++)
+        {
+            await Counters().AddAsync(key with { Scope = $"t|x{i}" });
+        }
+
+        var expected = byPrefix ? 111 : 1;
+        Check.Equal(expected, byPrefix ? await Counters().DeleteByScopePrefixAsync("n", "t|") : await Counters().DeleteAsync("n", "t|1"), "Windows removed.");
+
+        Check.Equal(byPrefix ? 0 : 110, (await RawRowsAsync(Env.CountersTable)).Count, "Rows left.");
+    }
+
+    [StorageFact]
+    [Trait("Rule", "C-11")]
+    [Trait("Rule", "C-12")]
+    public async Task Delete_can_run_alongside_adds_deletes_and_purge()
+    {
+        var key = new CounterKey("n", "t|u", CounterWindow.Day);
+        for (var day = 1; day <= 10; day++)
+        {
+            await Counters().AddAsync(key, 1, Now.AddDays(-day), "op");
+        }
+
+        var instances = Enumerable.Range(0, 5).Select(_ => Counters()).ToArray();
+        var adds = Task.WhenAll(instances.Select(async (c, i) =>
+        {
+            for (var j = 0; j < 3; j++)
+            {
+                await c.AddAsync(key, 1, operationId: $"add-{i}-{j}");
+            }
+        }));
+        var removed = await Task.WhenAll(
+            Counters().DeleteAsync("n", "t|u"),
+            Counters().DeleteByScopePrefixAsync("n", "t|"),
+            Counters().PurgeAsync("n", WindowOf(CounterWindow.Day, Now).Start));
+        await adds;
+
+        Assert.True(removed.Sum() >= 10, $"Every old window is removed by one of the calls, {removed.Sum()} counted.");
+        for (var day = 1; day <= 10; day++)
+        {
+            Check.Equal(0L, await Counters().GetAsync(key, Now.AddDays(-day)), "Old window.");
+        }
+
+        // What is left counts exactly the adds whose ids are left: a repetition of all brings it to fifteen at most.
+        var left = await Counters().GetAsync(key);
+        var ids = (await RawRowsAsync(Env.CountersTable)).Count(r => r.RowKey.StartsWith("o,", StringComparison.Ordinal));
+        Check.Equal(left, (long)ids, "Value and recorded ids agree.");
+    }
+
+    [StorageFact]
+    [Trait("Rule", "C-11")]
+    [Trait("Rule", "C-12")]
+    public async Task Delete_validates_its_arguments()
+    {
+        var counters = Counters();
+        foreach (var name in new[] { null!, "", new string('n', 101) })
+        {
+            await Check.ThrowsAsync<ArgumentException>(() => counters.DeleteAsync(name, "s"), "DeleteAsync name.");
+            await Check.ThrowsAsync<ArgumentException>(() => counters.DeleteByScopePrefixAsync(name, "s"), "DeleteByScopePrefixAsync name.");
+        }
+
+        foreach (var scope in new[] { null!, new string('s', 401) })
+        {
+            await Check.ThrowsAsync<ArgumentException>(() => counters.DeleteAsync("n", scope), "DeleteAsync scope.");
+            await Check.ThrowsAsync<ArgumentException>(() => counters.DeleteByScopePrefixAsync("n", scope), "Prefix.");
+        }
+
+        await Check.ThrowsAsync<ArgumentException>(() => counters.DeleteByScopePrefixAsync("n", ""), "Empty prefix.");
+        Check.Equal(0, await counters.DeleteAsync("n", ""), "An empty scope is valid.");
+        Check.Equal(0, await counters.DeleteByScopePrefixAsync("n", new string('|', 400)), "The longest prefix.");
+    }
+
     private static string Show(string text) => text.Length > 30 ? $"'{text[..20]}...' ({text.Length} characters)" : $"'{text}'";
 }
 

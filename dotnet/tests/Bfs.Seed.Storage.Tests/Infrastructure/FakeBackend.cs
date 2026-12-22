@@ -21,6 +21,15 @@ public enum CallKind
     FileList,
     QueueSend,
 
+    /// <summary>A raw file written with overwrite.</summary>
+    FileReplace,
+
+    /// <summary>A part of one version of a raw file.</summary>
+    FileReadPart,
+
+    /// <summary>A link to a raw file.</summary>
+    FileUrl,
+
     /// <summary>A probe of the health check: Target is the table, container or queue.</summary>
     Probe,
 }

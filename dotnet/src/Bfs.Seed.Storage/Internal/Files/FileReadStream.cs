@@ -4,12 +4,15 @@ namespace Bfs.Seed.Storage.Internal;
 /// A file as a seekable stream. Loads parts when they are read: small ones after a seek, so that looking at a header costs
 /// little, and larger ones while the reading goes on.
 /// </summary>
-internal sealed class FileReadStream(IFileBackend backend, string container, string name, long length) : Stream
+/// <param name="load">Loads bytes from an offset.</param>
+/// <param name="length">Size of the file.</param>
+/// <param name="first">The start of the file if it is loaded already.</param>
+internal sealed class FileReadStream(Func<long, int, CancellationToken, Task<ReadOnlyMemory<byte>>> load, long length, ReadOnlyMemory<byte> first = default) : Stream
 {
     private const int SmallestPart = 64 * 1024;
     private const int LargestPart = 4 * 1024 * 1024;
 
-    private ReadOnlyMemory<byte> part;
+    private ReadOnlyMemory<byte> part = first;
     private long partStart;
     private int nextPartSize = SmallestPart;
     private long position;
@@ -96,8 +99,7 @@ internal sealed class FileReadStream(IFileBackend backend, string container, str
         var isSequential = part.Length > 0 && position == partStart + part.Length;
         nextPartSize = isSequential ? Math.Min(nextPartSize * 4, LargestPart) : SmallestPart;
         var count = (int)Math.Min(nextPartSize, length - position);
-        var content = await backend.ReadRangeAsync(container, name, position, count, cancellationToken) ?? throw FileTracker.NotFound(name);
-        part = content.ToMemory();
+        part = await load(position, count, cancellationToken);
         partStart = position;
     }
 }

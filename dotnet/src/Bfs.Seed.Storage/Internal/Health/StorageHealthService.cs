@@ -149,6 +149,9 @@ internal sealed class StorageHealthService(IServiceProvider services, IOptions<S
                         Add(resource.Kind, name, token => files.Value.ProbeContainerAsync(name, write, token));
                     }
 
+                    // H-2: raw containers do not depend on the use of tracked files.
+                    if (resource.Uses.Any(u => u.Purpose == StoragePurpose.RawFiles))
+                        Add(resource.Kind, name, token => files.Value.ProbeContainerAsync(name, write, token));
                     break;
             }
         }

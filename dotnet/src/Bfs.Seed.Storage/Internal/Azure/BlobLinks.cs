@@ -9,12 +9,28 @@ internal sealed class BlobLinks(SeedStorageClients clients)
 {
     private static readonly TimeSpan MinKeyLifetime = TimeSpan.FromHours(24);
 
+    private readonly DelegationKeys fileKeys = new(
+        async (start, expiry, token) => (await clients.Blobs.GetUserDelegationKeyAsync(new BlobGetUserDelegationKeyOptions(expiry) { StartsOn = start }, token)).Value,
+        TimeProvider.System);
+
     private readonly SemaphoreSlim gate = new(1);
     private UserDelegationKey? key;
 
-    public async Task<Uri> CreateAsync(
+    public Task<Uri> CreateAsync(
         string container, string name, BlobSasPermissions permissions, DateTimeOffset expiresAt, string? contentType, string? contentDisposition,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        SignAsync(container, name, permissions, expiresAt, contentType, contentDisposition, () => GetKeyAsync(expiresAt, cancellationToken), cancellationToken);
+
+    /// <summary>
+    /// F-37, F-38: a link that answers with the blob's own headers. Its keys are apart from those of the other links, whose key
+    /// is replaced whenever a link needs a longer one.
+    /// </summary>
+    public Task<Uri> CreateForFileAsync(string container, string name, DateTimeOffset expiresAt, DateTimeOffset? windowStart, CancellationToken cancellationToken) =>
+        SignAsync(container, name, BlobSasPermissions.Read, expiresAt, null, null, () => fileKeys.GetAsync(windowStart, expiresAt, cancellationToken), cancellationToken);
+
+    private async Task<Uri> SignAsync(
+        string container, string name, BlobSasPermissions permissions, DateTimeOffset expiresAt, string? contentType, string? contentDisposition,
+        Func<Task<UserDelegationKey>> getKey, CancellationToken cancellationToken)
     {
         var blob = (await clients.GetContainerAsync(container, cancellationToken)).GetBlobClient(name);
 
@@ -30,7 +46,7 @@ internal sealed class BlobLinks(SeedStorageClients clients)
         };
         return blob.CanGenerateSasUri
             ? blob.GenerateSasUri(sas)
-            : blob.GenerateUserDelegationSasUri(sas, await GetKeyAsync(expiresAt, cancellationToken));
+            : blob.GenerateUserDelegationSasUri(sas, await getKey());
     }
 
     /// <summary>A key signs many links. It has to live as long as the link and may live up to 7 days.</summary>

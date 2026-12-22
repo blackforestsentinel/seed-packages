@@ -43,6 +43,8 @@ internal sealed class FilePlaces(StorageCore core)
     {
         CheckDeclarations();
         var normalized = Normalize(container);
+        if (IsRaw(normalized))
+            throw new ArgumentException($"The container '{container}' is declared in SentinelStorageOptions.RawFileContainers; its files are only reachable through IFileStore.Raw.", parameter);
         if (normalized is not null && !core.Options.FileContainers.Contains(normalized, StringComparer.Ordinal))
         {
             throw new ArgumentException(
@@ -50,6 +52,32 @@ internal sealed class FilePlaces(StorageCore core)
         }
 
         return normalized;
+    }
+
+    /// <summary>F-34: whether files in this container (null: the default one) are raw, so that nothing tracked may touch them.</summary>
+    public bool IsRaw(string? container) => container is not null && core.Names.IsRaw(container);
+
+    /// <summary>F-33: a container declared as raw.</summary>
+    /// <exception cref="ArgumentException">the container is not declared in RawFileContainers</exception>
+    public string ResolveRaw(string container, string parameter)
+    {
+        ArgumentNullException.ThrowIfNull(container, parameter);
+        return core.Options.RawFileContainers.Contains(container, StringComparer.Ordinal)
+            ? container
+            : throw new ArgumentException($"The container '{container}' is not declared in SentinelStorageOptions.RawFileContainers.", parameter);
+    }
+
+    /// <summary>F-33: the path of a raw file or folder. Refuses only what is dangerous or no blob name.</summary>
+    /// <exception cref="ArgumentException">it is no path</exception>
+    public static void CheckPath(string path, string parameter)
+    {
+        ArgumentNullException.ThrowIfNull(path, parameter);
+        if (path.Length is 0 or > MaxNameLength)
+            throw new ArgumentException($"A path has 1 to {MaxNameLength} characters.", parameter);
+        if (path.Any(c => char.IsControl(c) || c == '\\') || !RecordDraft.IsWellFormed(path))
+            throw new ArgumentException("A path must not contain '\\', control characters or halves of surrogate pairs.", parameter);
+        if (path.Split('/').Any(segment => segment is "" or "." or ".."))
+            throw new ArgumentException($"The path '{path}' has an empty, \".\" or \"..\" segment, or starts or ends with '/'.", parameter);
     }
 
     /// <summary>A new name, in the folder if one is given (F-3, F-21).</summary>

@@ -63,7 +63,7 @@ public sealed class SentinelStorageOptions
 
     /// <summary>
     /// Put before the names of the library's tables and containers in the storage account, and with <see cref="NameScope.All"/>
-    /// before those of store tables and job queues, for environments that share an account (SPEC S-1 to S-3). Lower-case
+    /// before those of store tables, job queues and <see cref="RawFileContainers"/>, for environments that share an account (SPEC S-1 to S-3). Lower-case
     /// letters and digits, starting with a letter; empty: none. Changing it means other tables: existing data stays where it is.
     /// </summary>
     public string NamePrefix { get; set; } = "";
@@ -82,8 +82,19 @@ public sealed class SentinelStorageOptions
     public IReadOnlyList<string> FileContainers { get; set; } = [];
 
     /// <summary>
+    /// Blob containers whose files the app names itself and reads and writes by path with <see cref="IFileStore.Raw"/>, without
+    /// tracking (SPEC F-33, F-34). A container is either raw or tracked: one that is also <see cref="FilesContainer"/>,
+    /// <see cref="OverflowContainer"/> or in <see cref="FileContainers"/> is a <see cref="StoreConfigurationException"/>. Like the
+    /// tables of stores they get <see cref="NamePrefix"/> and <see cref="NameSuffix"/> only with <see cref="NameScope.All"/>;
+    /// otherwise environments that share an account share these containers.
+    /// </summary>
+    public IReadOnlyList<string> RawFileContainers { get; set; } = [];
+
+    /// <summary>
     /// The queue that gets the check messages (J-9) of <see cref="IUnitOfWork.EnqueueRaw"/> for queues not declared with
-    /// <see cref="SentinelStorageExtensions.AddJobQueue"/>; it must be consumed by <see cref="IJobDispatcher"/> (SPEC J-15).
+    /// <see cref="SentinelStorageExtensions.AddJobQueue"/> (SPEC J-15), and of everything a unit of work sends to queues with
+    /// <see cref="JobWireFormat.Additive"/>, whose other consumers cannot read them (SPEC J-21). It must be consumed by
+    /// <see cref="IJobDispatcher"/>, and only by releases that use the library.
     /// </summary>
     public string? OutboxCheckQueue { get; set; }
 
@@ -183,7 +194,7 @@ public static class SentinelStorageExtensions
         ArgumentNullException.ThrowIfNull(configure);
         var builder = new JobQueueBuilder();
         configure(builder);
-        JobRegistry.Of(services).AddQueue(queueName, builder.Jobs, builder.Legacy);
+        JobRegistry.Of(services).AddQueue(queueName, builder.Jobs, builder.Legacy, builder.Formats);
         return services;
     }
 
@@ -196,6 +207,21 @@ public static class SentinelStorageExtensions
         // Checked at the first dispatch (J-2), since queues may be declared after their handlers.
         JobRegistry.Of(services).AddHandler(typeof(TJob), typeof(THandler));
         services.AddScoped<IJobHandler<TJob>, THandler>();
+        return services;
+    }
+
+    /// <summary>
+    /// Registers what runs before an expired record of a type is deleted, see <see cref="IExpiryHandler{T}"/>; one handler per type,
+    /// scoped. The order of AddStore and AddExpiryHandler does not matter. A second handler, or one for a type that is not registered
+    /// or does not expire, is a <see cref="StoreConfigurationException"/> at the first use of the library (SPEC E-9).
+    /// </summary>
+    public static IServiceCollection AddExpiryHandler<T, THandler>(this IServiceCollection services)
+        where T : class
+        where THandler : class, IExpiryHandler<T>
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        StoreRegistry.Of(services).AddExpiryHandler(new ExpiryHandler<T>(typeof(THandler)));
+        services.AddScoped<IExpiryHandler<T>, THandler>();
         return services;
     }
 

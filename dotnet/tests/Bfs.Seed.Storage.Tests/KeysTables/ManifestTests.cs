@@ -174,5 +174,54 @@ public sealed class ManifestTests
         Check.Contains("LocksTable 'my-locks'", table.Message, "The message names the option and its value.");
     }
 
+    [Theory]
+    [InlineData("", "", NameScope.Library, "pictures")]
+    [InlineData("dev", "01", NameScope.Library, "pictures")]
+    [InlineData("dev", "01", NameScope.All, "devpictures01")]
+    [Trait("Rule", "S-4")]
+    [Trait("Rule", "F-34")]
+    public void Raw_containers_are_listed_and_needed(string prefix, string suffix, NameScope scope, string expected)
+    {
+        var manifest = Describe(_ => { }, o =>
+        {
+            (o.NamePrefix, o.NameSuffix, o.NameScope) = (prefix, suffix, scope);
+            o.RawFileContainers = ["pictures"];
+        });
+
+        Check.Sequence([$"Container {expected}: RawFiles[pictures]"], Lines(manifest).Where(l => l.Contains("RawFiles", StringComparison.Ordinal)), "One container, not on demand.");
+    }
+
+    [Theory]
+    [InlineData("files", "", NameScope.Library, "FilesContainer")]
+    [InlineData("overflow", "", NameScope.Library, "OverflowContainer")]
+    [InlineData("legacy", "", NameScope.Library, "FileContainers")]
+    [InlineData("files", "dev", NameScope.Library, "FilesContainer")]
+    [InlineData("devfiles", "dev", NameScope.Library, "FilesContainer")]
+    [InlineData("devoverflow", "dev", NameScope.Library, "OverflowContainer")]
+    [InlineData("legacy", "dev", NameScope.All, "FileContainers")]
+    [InlineData("gacy", "le", NameScope.All, "FileContainers")]
+    [Trait("Rule", "F-34")]
+    public void A_container_cannot_be_raw_and_tracked(string raw, string prefix, NameScope scope, string option)
+    {
+        var exception = Check.Throws<StoreConfigurationException>(() => Describe(_ => { }, o =>
+        {
+            (o.FilesContainer, o.OverflowContainer, o.FileContainers, o.RawFileContainers) = ("files", "overflow", ["legacy"], ["fine", raw]);
+            (o.NamePrefix, o.NameScope) = (prefix, scope);
+        }), "The same container, as declared or in storage.");
+
+        Check.Contains($"'{raw}' of RawFileContainers", exception.Message, "The message names the raw container.");
+        Check.Contains(option, exception.Message, "And the option it collides with.");
+    }
+
+    [Fact]
+    [Trait("Rule", "F-34")]
+    public void Raw_containers_need_valid_names()
+    {
+        Check.Contains("RawFileContainers 'Pictures'", Check.Throws<StoreConfigurationException>(() => Describe(_ => { }, o => o.RawFileContainers = ["Pictures"]), "Upper case.").Message, "The option.");
+        Check.Throws<StoreConfigurationException>(() => Describe(_ => { }, o => o.RawFileContainers = [null!]), "Null in the list.");
+        Check.Throws<StoreConfigurationException>(() => Describe(_ => { }, o => o.RawFileContainers = null!), "No list.");
+        Check.Equal(1, Describe(_ => { }, o => o.RawFileContainers = ["twice", "twice"]).Resources.Count(r => r.Name == "twice"), "Declared twice.");
+    }
+
     public sealed record Counted(int Number);
 }

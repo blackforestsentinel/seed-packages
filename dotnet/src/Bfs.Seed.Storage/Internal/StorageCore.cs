@@ -23,7 +23,10 @@ internal sealed class StorageCore
         FileBackend = Names.Wrap(files);
         Options = options.Value;
         Time = time;
+        // E-9: like the names, a wrong registration stops the first use, since stores may be added after their handlers.
+        registry.ValidateExpiryHandlers();
         Registry = registry;
+        ExpiryHandlers = new ExpiryHandlers(services);
         Mapper = new RecordMapper(backend, Options);
         Clock = new CreationClock(time);
         Claims = new UniqueClaims(this);
@@ -50,6 +53,8 @@ internal sealed class StorageCore
     public TimeProvider Time { get; }
 
     public StoreRegistry Registry { get; }
+
+    public ExpiryHandlers ExpiryHandlers { get; }
 
     public RecordMapper Mapper { get; }
 

@@ -14,6 +14,7 @@ internal sealed class StorageLayout
     private readonly Dictionary<string, string> containers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> queues = new(StringComparer.Ordinal);
     private readonly Dictionary<(StorageResourceKind Kind, string Name), List<StorageUse>> uses = [];
+    private readonly HashSet<string> rawContainers = new(StringComparer.Ordinal);
 
     private StorageLayout(SentinelStorageOptions options, bool? hasMigrations)
     {
@@ -71,6 +72,7 @@ internal sealed class StorageLayout
         layout.AddLibraryTable(options.FailedJobsTable, nameof(options.FailedJobsTable), StoragePurpose.FailedJobs, "Jobs that failed for good.", !hasQueues);
         layout.AddLibraryContainer(options.OverflowContainer, nameof(options.OverflowContainer), StoragePurpose.Overflow, "Values too large for a column.", !models.Any(m => m.CanOverflow));
         layout.AddLibraryContainer(options.FilesContainer, nameof(options.FilesContainer), StoragePurpose.Files, "Content of files.", !hasFiles);
+        layout.AddRawContainers(options, all);
 
         foreach (var queue in jobs.Declared.GroupBy(j => j.Queue, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
         {
@@ -93,6 +95,9 @@ internal sealed class StorageLayout
     /// <summary>The name of a container in the storage account.</summary>
     public string Container(string declared) => containers.GetValueOrDefault(declared, declared);
 
+    /// <summary>F-34: whether a container, by the name the app uses, is one of <see cref="SentinelStorageOptions.RawFileContainers"/> in the storage account.</summary>
+    public bool IsRaw(string declared) => rawContainers.Contains(Container(declared));
+
     /// <summary>The name of a queue in the storage account.</summary>
     public string Queue(string declared) => queues.GetValueOrDefault(declared, declared);
 
@@ -111,6 +116,35 @@ internal sealed class StorageLayout
     public IFileBackend Wrap(IFileBackend backend) => IsIdentity ? backend : new NamedFileBackend(backend, this);
 
     public IQueueBackend Wrap(IQueueBackend backend) => IsIdentity ? backend : new NamedQueueBackend(backend, this);
+
+    /// <summary>
+    /// F-34, S-6: the raw containers belong to the app like the tables of its stores, so they are renamed with them. None of
+    /// them may be a container of tracked files or long values, neither as declared nor in the storage account.
+    /// </summary>
+    private void AddRawContainers(SentinelStorageOptions options, bool rename)
+    {
+        if (options.RawFileContainers is null)
+            throw new StoreConfigurationException("SentinelStorageOptions.RawFileContainers is null.");
+        if (options.RawFileContainers.Count == 0)
+            return;
+
+        // The storage names of the others as they are without the raw containers.
+        var others = new (string Option, string Declared)[] { (nameof(options.OverflowContainer), options.OverflowContainer), (nameof(options.FilesContainer), options.FilesContainer) }
+            .Concat((options.FileContainers ?? []).Where(c => c is not null).Select(c => (Option: nameof(options.FileContainers), Declared: c)))
+            .Select(o => (o.Option, o.Declared, Name: Container(o.Declared))).ToList();
+        foreach (var declared in options.RawFileContainers)
+        {
+            var name = declared is null ? "" : rename ? Prefix + declared + Suffix : declared;
+            if (others.Find(o => o.Declared == declared || o.Name == name) is { Declared: not null } other)
+            {
+                throw new StoreConfigurationException(
+                    $"The container '{declared}' of RawFileContainers ('{name}' in storage) is also {other.Option} '{other.Declared}' ('{other.Name}' in storage). A container is either raw or tracked, so that neither side deletes files of the other.");
+            }
+
+            Add(StorageResourceKind.Container, declared!, rename, new StorageUse(StoragePurpose.RawFiles, declared!, "Files the app names itself, not tracked.", false), nameof(options.RawFileContainers));
+            rawContainers.Add(name);
+        }
+    }
 
     private void AddLibraryTable(string declared, string option, StoragePurpose purpose, string description, bool onDemand) =>
         Add(StorageResourceKind.Table, declared, true, new StorageUse(purpose, declared, description, onDemand), option);
@@ -234,6 +268,15 @@ internal sealed class NamedFileBackend(IFileBackend inner, StorageLayout names) 
 
     public Task<Uri> CreateUploadUrlAsync(string container, string name, DateTimeOffset expiresAt, CancellationToken cancellationToken = default) =>
         inner.CreateUploadUrlAsync(names.Container(container), name, expiresAt, cancellationToken);
+
+    public Task<long> ReplaceAsync(string container, string name, Stream content, string contentType, CancellationToken cancellationToken = default) =>
+        inner.ReplaceAsync(names.Container(container), name, content, contentType, cancellationToken);
+
+    public Task<BlobPart?> ReadPartAsync(string container, string name, long offset, int count, Azure.ETag? version, CancellationToken cancellationToken = default) =>
+        inner.ReadPartAsync(names.Container(container), name, offset, count, version, cancellationToken);
+
+    public Task<Uri> CreateFileUrlAsync(string container, string name, DateTimeOffset expiresAt, DateTimeOffset? windowStart, CancellationToken cancellationToken = default) =>
+        inner.CreateFileUrlAsync(names.Container(container), name, expiresAt, windowStart, cancellationToken);
 
     public Task<ListedBlobPage> ListAsync(string container, string prefix, int maxBlobs, string? continuation, CancellationToken cancellationToken = default) =>
         inner.ListAsync(names.Container(container), prefix, maxBlobs, continuation, cancellationToken);

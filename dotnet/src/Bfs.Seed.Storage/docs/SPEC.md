@@ -800,6 +800,52 @@ Where API comments and this document are silent, behaviour is undefined and is n
   there with the next call, which reads those blobs again but not their tracking rows. A request that fails, fails the call; nothing
   is kept between calls. With `NamePrefix` and `NameSuffix` container and tracking table are those of the environment (S-1), so a
   blob of a shared container (F-20) is tracked only in the environment that uploaded or adopted it.
+- **F-33** `IFileStore.Raw(container)` gives the files of a container declared in `SentinelStorageOptions.RawFileContainers` by path;
+  another container is an `ArgumentException`. The app chooses the paths, may overwrite, and alone deletes: a raw file has no
+  tracking row, no record can own it, and `CleanupAsync` never touches it. The path is the blob name. It has 1 to 1,024 characters;
+  control characters, `\`, halves of surrogate pairs, "." and ".." as segments and empty segments (so also a `/` at either end) are
+  an `ArgumentException` before any backend call. Everything else is accepted as it is, so names of an existing app stay valid.
+  `OpenReadAsync` returns null for a missing file. `ListAsync` streams the entries of F-26 under a prefix that is compared character
+  by character, and shows every block blob of the container, also one whose name is no path here.
+- **F-34** A container is either raw or tracked, so that neither side can delete files of the other. One of `RawFileContainers` that
+  is also `FilesContainer`, `OverflowContainer` or in `FileContainers`, by its declared name or by its name in storage (S-1), is a
+  `StoreConfigurationException` as in S-3. Everything of `IFileStore` that takes a container or a `FileRef`, and a record that is
+  given such a reference, refuses a raw container with an `ArgumentException`. `FileEntry.Container` of a raw file names its
+  container, so the reference of its `ToFileRef()` is refused as well. If a container was in `FileContainers` before, its tracking
+  rows stay behind: the cleanup passes over them, `CompleteUploadAsync` does not find them, and a record that drops such a file
+  leaves the blob. The library sees only its own configuration: two apps, or two releases of one, that declare a shared container
+  differently are not noticed.
+- **F-35** `PutAsync` puts content and content type in place with one request (large content is sent in parts before, which the last
+  request puts together), so a reader sees the old file or the new one, each with its type. If the call throws, for whatever reason,
+  an existing file is still whole: the old one, or the new one if only the answer was lost. Nothing is cleaned up then, for deleting
+  could lose both. `overwrite: false` for an existing path is an `IOException` and changes nothing; its cleanup after a failure
+  deletes only the version it wrote itself. The last of several writers wins; a large write that another writer overtook can end
+  with an `IOException` and can be repeated. A stream of `OpenReadAsync` gives one version: if the file is replaced or deleted before
+  all of it was loaded, reading throws an `IOException`. A file of up to 4 MiB is loaded with the first request.
+- **F-36** `DeleteAsync` and `DeleteFolderAsync` delete a blob with its snapshots. `DeleteFolderAsync("tenant/4")` deletes the blobs
+  whose names start with `tenant/4/`: not `tenant/42/a`, and not a blob named exactly `tenant/4`. The folder is checked like a path
+  and must not be blank, so no argument empties the container. At most 16 deletes run at once, page by page of the listing. A delete
+  that fails does not stop the others; at the end an `AggregateException` says how many failed and holds the first 100 exceptions,
+  and a repeated call deletes what is left. The result counts the files this call deleted, without snapshots. A file that is written
+  during the call is deleted or not.
+- **F-37** `GetReadUrlAsync` of a raw file signs a link that can read this one blob and answers with the blob's own content type,
+  without a file name. The file is not asked for, so a link to a missing file is possible and answers 404. Without `StableFor` the
+  link expires `MinimumLifetime` after now. With `StableFor` time (`TimeProvider`) is divided into windows of that length, counted
+  from 0001-01-01 00:00 UTC, so that a day begins at midnight UTC; the link expires `MinimumLifetime` after the end of its window,
+  and within a window the same path gives the same link, character by character, as far as F-38 allows. Expiry times are whole
+  seconds, rounded up. Both times must be positive and together at most 7 days, the limit of the service
+  (`ArgumentOutOfRangeException`). Links are stable per path, not per content: a cache may show the old content after an overwrite.
+- **F-38** Equal links need the same signing key and the same version of the storage SDK. With an account key (connection string) all
+  instances have the same key until it is rotated. With a managed identity an instance fetches one user delegation key per window
+  and keeps those of the 16 windows (start and expiry) used last, so making links costs one request per window, and links are
+  stable within one instance until it restarts or uses more windows than that. The start and expiry of the key follow from the
+  window alone, but the service does not promise equal keys for equal requests, so several instances can give several links for one
+  path. An app that needs one link on all instances has to keep the link itself in a shared place. Links without `StableFor` share
+  one key that is fetched again when a link outlives it; the closer `MinimumLifetime` is to 7 days, the more often. These keys are
+  apart from the one of tracked files, whose links are as before. Revoking the delegation keys of the account ends the links.
+- **F-39** Raw files need `IFileBackend.ReplaceAsync`, `ReadPartAsync`, `CreateFileUrlAsync` and `ListAsync`, and the health check
+  `ProbeContainerAsync`. In a backend of somebody else they throw `NotSupportedException` until it implements them, and so does `Raw`
+  in an `IFileStore` of somebody else.
 
 ## N. Newest first
 
@@ -910,6 +956,17 @@ Where API comments and this document are silent, behaviour is undefined and is n
   order, by window kind and time. Other names and `Total` counters are untouched. It returns the number of windows removed (one per counter and window, whatever its value; operation ids not counted) and can run alongside
   adds, which then start again from zero.
 - **C-10** A read is one point read. A plain add without contention is at most two backend calls: one read and one conditional write.
+- **C-11** `DeleteAsync` removes every window of one name and scope, of every window kind, `Total` included, with their recorded operation ids, so
+  that a repeated id counts again; also ids whose counter row is already gone. It returns the number of windows removed. It reads only the rows
+  of that name. It can run alongside adds, which then start again from zero, and alongside another delete or `PurgeAsync`. A counter changed
+  by an add while it is being deleted is read again with its ids; after 20 such conflicts in one window it is deleted as it is, and an id
+  recorded at that moment may stay. It is not atomic: after a failure, calling it again removes the rest.
+- **C-12** `DeleteByScopePrefixAsync` does the same for every scope of the name that starts with the prefix, compared ordinally, character by
+  character. A null or empty prefix, or one of more than 400 characters, is an `ArgumentException`. A scope whose key is hashed (more than 400
+  characters when encoded, which takes characters other than ASCII letters and digits) is matched by the `Scope` column that its counter and
+  operation rows carry beside the value; other rows have no such column. Limit: a hashed scope none of whose rows was written by a release with
+  this rule (0.12.0 and earlier wrote no column, and their replacing a counter row drops it) is not found by prefix; `DeleteAsync` with the
+  exact scope finds it.
 
 ## J. Jobs and outbox
 
@@ -923,7 +980,7 @@ Where API comments and this document are silent, behaviour is undefined and is n
   that is not declared, or a second handler for a type, is a `StoreConfigurationException` when the service provider is built or at the latest at the
   first dispatch; the library decides which.
 - **J-3** A message is self-contained JSON text written by the library. It names the queue, the kind, the job id, the attempt, the time it was
-  first enqueued and the job's time to live, and holds the job serialized with `JsonOptions`. A job whose JSON has more than 30,000 characters or more than 40,000 bytes in UTF-8 is an `ArgumentException`;
+  first enqueued and the job's time to live, and holds the job serialized with `JsonOptions`, in the format of its queue (J-16). A job whose JSON has more than 30,000 characters or more than 40,000 bytes in UTF-8 is an `ArgumentException`;
   larger data belongs in a record or file. Job ids are 1 to 100 characters, otherwise `ArgumentException`; the library makes them unique when not
   given. A job type that is not declared is an `InvalidOperationException` at `EnqueueAsync` and at `IUnitOfWork.Enqueue`.
 - **J-4** `EnqueueAsync` sends one message with the delay and time to live of the options. A negative delay and a time to live of zero or below are an
@@ -950,7 +1007,7 @@ Where API comments and this document are silent, behaviour is undefined and is n
   U-3 and commits with the records or not at all. Queries never show outbox rows and `ReindexAsync` leaves them alone. A unit of work may contain
   only jobs, and the same job id twice. Validation as in J-3 and J-4 happens at `Enqueue`. `OutboxCheckDelay` must be positive and at most
   7 days, otherwise `InvalidOperationException` at `Enqueue`.
-- **J-9** After every check that needs no write (validation, U-3, sizes) and before the batch, `CommitAsync` sends a check message per job with a
+- **J-9** After every check that needs no write (validation, U-3, sizes) and before the batch, `CommitAsync` sends a check message per job, to its queue or as J-21 says, with a
   delay of `OutboxCheckDelay` and no time to live; if that fails, nothing is committed and the exception passes through. A unit of work that then
   loses a conflict leaves only check messages, which find nothing. After a successful commit it sends the jobs and deletes their outbox rows, without the caller's cancellation token;
   failures there do not fail the commit. After a lost answer of the batch the exception passes through (B-8) and the check message sends the job if
@@ -961,7 +1018,7 @@ Where API comments and this document are silent, behaviour is undefined and is n
   enqueue time of its `Enqueue` call, whichever message sends it. Its delay and time to live count from the send.
 - **J-11** Retry delays and give-up do not depend on host.json, except that a crash during the last allowed delivery leaves the message to the
   host: `maxDequeueCount` should be at least `JobMaxAttempts`.
-- **J-12** `AcceptLegacy<T>(parse, jobId)` in `AddJobQueue` lets the dispatcher run messages without the library's envelope (J-3) as jobs of `T`,
+- **J-12** `AcceptLegacy<T>(parse, jobId)` in `AddJobQueue` lets the dispatcher run messages that are not of the library (neither J-3 nor J-17) as jobs of `T`,
   which must be declared with `Job<T>` in the same call; otherwise, and for a second `AcceptLegacy<T>` in one queue, it is a
   `StoreConfigurationException`. A message that is not one of the library goes to the parsers of all queues in the order of declaration, first
   with its text, then, if it has one, with its Base64-decoded text; the first that returns a job wins. If none does, it is recorded as
@@ -969,21 +1026,50 @@ Where API comments and this document are silent, behaviour is undefined and is n
 - **J-13** A legacy job runs as in J-5 with the queue and kind of its type, the delivery count as attempt, the message's insertion time (or now, for a
   text) as enqueue time, and no time to live. Its job id is what `jobId` returns (1 to 100 characters; a longer one is replaced by its SHA-256 in
   hex) or, if that is null or empty or there is no selector, the SHA-256 of the text in lower-case hex, so redeliveries and repeated sends of the same
-  text have the same id. If the job cannot be serialized with `JsonOptions`, it is `Unreadable`. Retries are sent as library messages (J-6), so
-  only the dispatcher may read the queue.
+  text have the same id. If the job cannot be serialized with `JsonOptions`, it is `Unreadable`. Retries are sent as library messages (J-6) in the
+  format of the queue (J-16), so only the dispatcher may read a queue with `Envelope`.
 - **J-14** A legacy job that fails is recorded with its original text, queue, kind and job id. `RetryAsync` sends that text unchanged to its queue,
-  where it is read as in J-12 again, starting at attempt 1.
+  where it is read as in J-12 again, starting at attempt 1. For a queue with `Additive` see J-19.
 - **J-15** `SendRawAsync` and `IUnitOfWork.EnqueueRaw` send a text without envelope to a queue, e.g. for a consumer that does not use the
   library yet. An invalid queue name, an empty text, one of more than 49,152 bytes in UTF-8 (64 KiB in Base64), with half of a surrogate pair, or one
   that reads as a library message, and a job id in the options are an `ArgumentException`; delay and time to live are those of J-4. `EnqueueRaw`
-  uses the outbox of J-8 to J-10: its check message goes to the target queue if it is declared with `AddJobQueue`, otherwise to
+  uses the outbox of J-8 to J-10: its check message goes to the target queue if it is declared with `AddJobQueue` (with `Additive`: J-21), otherwise to
   `OutboxCheckQueue`, which must then be set (`InvalidOperationException` at `EnqueueRaw`) and read by a dispatcher.
+- **J-16** `SendAs(JobWireFormat)` in `AddJobQueue` sets the format in which jobs are sent to a queue: `Envelope` (J-3), the default, or
+  `Additive` (J-17). `EnqueueAsync`, `IUnitOfWork.Enqueue`, also in large units, retries (J-6) and `IFailedJobs.RetryAsync` (J-7; J-14 and J-19 for entries without a format) use the format of the queue the app
+  has now; an outbox row is sent as it was written. The dispatcher reads both formats and messages without either (J-12), as text or as its Base64 form,
+  whatever is set, so the format can be changed in either direction while messages wait.
+- **J-17** An additive message is the JSON object of the job as `JsonOptions` writes it, with one more property, last, whose name is
+  always `$job`: an object with `queue`, `kind`, `id`, `attempt`, `enqueuedAt` and `timeToLive` (ticks or null). The limits of J-3 apply to the job without
+  it; the message then always fits the queue. A message is additive if it is a JSON object with exactly one `$job`, at any
+  place, that is an object with a valid queue name, kind and job id, an attempt of at least 1, a time and a time to live that is positive, null or
+  missing; further properties in it are ignored. It is recognised before the envelope and the parsers of J-12. The job is deserialized
+  without `$job`, so neither `UnmappedMemberHandling.Disallow` nor extension data see it. Any other `$job` is foreign: the message is read as if the library did not
+  know the name. `SendRawAsync` and `EnqueueRaw` refuse an additive text like every library message (J-15). A consumer without the library can read the message
+  only if the JSON of the job type is what it parses (names and their casing, enums, dates as `JsonOptions` writes them) and it ignores unknown properties;
+  System.Text.Json does by default, but not with `UnmappedMemberHandling.Disallow`, for a polymorphic type or with `ReferenceHandler.Preserve`.
+- **J-18** With `Additive`, a job that does not serialize to a JSON object, or to one with a property `$job`, is an `ArgumentException` at `EnqueueAsync` and at
+  `IUnitOfWork.Enqueue`. A waiting job that has that problem, or more than 48,128 bytes of JSON, runs all the same. If it came in an envelope, its retries stay in the envelope. If it came
+  without one (J-12), it cannot be retried with an attempt count, so its first failure is final: `GiveUpAsync`, then an entry with
+  `AttemptsExhausted`, its original text and the reason in `Error`.
+- **J-19** `IFailedJobs.RetryAsync` sends an entry recorded from a message without the library's format (J-14) to a queue with `Additive` as an additive message with the job
+  id of the entry, as attempt 1, now as its enqueue time and no time to live. If the parsers of J-12 no longer read the text as a job of the
+  same queue and kind, or J-18 rules it out, it sends the original text. An entry whose queue the app does not declare is sent in the form its message had.
+- **J-20** Every `SendAs` for one queue, in one or several `AddJobQueue` calls, must name the same format; another one, or a value that is
+  not of the enum, is a `StoreConfigurationException` at registration. A call without `SendAs` agrees with any.
+- **J-21** The check messages (J-9) of jobs and raw texts for a queue with `Additive` go to `OutboxCheckQueue` if it is set, since consumers without the library
+  cannot read them, otherwise to the queue itself. A name that is not a queue name is an `InvalidOperationException` at `Enqueue` and
+  `EnqueueRaw`. A dispatcher must read that queue, and no consumer without the library. For `Envelope` nothing changes.
+- **J-22** Releases of the library before `JobWireFormat` read an additive message only through `AcceptLegacy`, as one without envelope: with the
+  delivery count as attempt and the id of the selector; without a selector the id differs per attempt, as the text does. Without
+  `AcceptLegacy` they record it as `Unreadable`. Where such releases share a queue, first bring all of them to one that reads both formats, then
+  release `SendAs(Additive)`. A release from before the library needs no preparation.
 
 ## S. Names and manifest
 
 - **S-1** `NamePrefix` and `NameSuffix` (`SentinelStorageOptions`) are put around the names of the library's own tables and
   containers (`MigrationsTable`, `FilesTable`, `LocksTable`, `CountersTable`, `FailedJobsTable`, `OverflowContainer`,
-  `FilesContainer`), with `NameScope.All` also around the tables of all stores and the queues of all jobs. Both are empty by
+  `FilesContainer`), with `NameScope.All` also around the tables of all stores, the queues of all jobs and `RawFileContainers` (S-6). Both are empty by
   default: then every name is the declared one. Apps with different prefixes or suffixes share nothing in one storage account:
   records, files, locks, counters, the history of migrations (G-1) and jobs are separate. Changing them means other tables: data
   already written stays behind under the old names and must be copied.
@@ -996,17 +1082,20 @@ Where API comments and this document are silent, behaviour is undefined and is n
   is not lower-case letters and digits; an undefined `NameScope`; a table name that, with prefix and suffix, is not 3 to 63
   letters and digits starting with a letter; a container or queue name that is not 3 to 63 lower-case letters, digits and single
   hyphens starting and ending with a letter or digit; two different declared names that become the same table, container or
-  queue; a store in a table of the library while prefix or suffix apply to the library only. The message names the option or
+  queue; a container that is raw and tracked (F-34); a store in a table of the library while prefix or suffix apply to the library only. The message names the option or
   the declared name, and the resulting name with its length.
 - **S-4** `IStorageManifest.Describe()` lists every table, container and queue of the app under its name in storage (S-1), each
   once, tables first, then containers, then queues, each by name: per use the purpose, the declared name, a description (for
   stores the type, kind and confinement) and the record or job type. A table declared in several spellings is one table (M-9).
   A use is `OnDemand` if the declarations do not show that the app needs it: locks and counters always; the migrations table
   without a registered migration; files table and container without a store with file properties; the overflow container
-  without a store whose values can overflow (M-6); the failed-jobs table without a job queue. A resource is `OnDemand` if all
+  without a store whose values can overflow (M-6); the failed-jobs table without a job queue. Containers of `RawFileContainers` are listed and never `OnDemand`. A resource is `OnDemand` if all
   its uses are.
 - **S-5** `Describe()` is derived from options and declarations alone: it calls no backend, needs none to be registered,
   creates nothing and returns the same every time.
+- **S-6** `RawFileContainers` belong to the app like the tables of its stores: `NamePrefix` and `NameSuffix` apply to them only with
+  `NameScope.All`. With `NameScope.Library` environments that share an account share these containers, unless they declare different
+  ones.
 
 ## H. Health
 
@@ -1020,12 +1109,12 @@ Where API comments and this document are silent, behaviour is undefined and is n
   that is null.
 - **H-2** Checked are the resources of `IStorageManifest.Describe()` (S-4) that have a use that is not `OnDemand`, and those with a
   use named in `SentinelStorageOptions.HealthOnDemand` (e.g. `Locks`, `Counters` for an app that uses them); each container of
-  `FileContainers` (F-20) when the `FilesContainer` is checked; the `OutboxCheckQueue` (J-15) when it is set; and the state table
+  `FileContainers` (F-20) when the `FilesContainer` is checked; each container of `RawFileContainers` (F-33); the `OutboxCheckQueue` (J-15, J-21) when it is set; and the state table
   of backups (BACKUP-DESIGN BK-61) when `AddBackups` is registered. Each resource is checked once. An app that declares nothing has
   nothing to check and is healthy.
 - **H-3** A check asks whether the resource exists and can be read: for a table with a query that finds no row, for a container
   with a listing that finds no blob, for a queue by reading its properties. With `HealthChecksWrites` (default true) it also
-  asks whether the app may write to its tables, the `FilesContainer` and the `OverflowContainer`, with a delete of a row or blob that
+  asks whether the app may write to its tables, the `FilesContainer`, the `OverflowContainer` and `RawFileContainers`, with a delete of a row or blob that
   does not exist, which the service counts as a failed request (404). The containers of `FileContainers` are only read, because
   they may belong to other code. Whether the app may send to a queue cannot be asked without sending, so a queue is only read;
   that needs a role that may read queue properties (Storage Queue Data Contributor or Reader). A check reads no row, blob or
@@ -1066,6 +1155,8 @@ Where API comments and this document are silent, behaviour is undefined and is n
   for the query that returned them, and signed links work only for the blob, permission, headers and expiry they were created with.
   Listings of files (F-29) come in ordinal name order, are cut into pages like queries, and are logged as `StorageCallKind.ListFiles`
   with the prefix as `StorageCall.Name`; files carry the time of `InMemoryStorage.Clock` at which they were written.
+  Raw files (F-33) are logged as `ReplaceFile`, `ReadFilePart` and `FileUrl`, and otherwise like tracked ones (`UploadFile` without
+  overwrite, `FileSize`, `DeleteFile`, `ListFiles`).
 - **T-3** A comparison of a column with a value of another type is no match for every operator, also `ne`; so is a comparison with a missing
   column. A number column does not match a text value, an `int` column does not match a `long` or `double` value, a date column does not match a
   text value. (The fake of the library's own tests rejects such a filter instead; Azurite compares loosely, answers 500 for a `long` value against
@@ -1125,7 +1216,8 @@ Where API comments and this document are silent, behaviour is undefined and is n
   after each write (sliding). Without either a record never expires. The properties are stored `DateTimeOffset` or `DateTime` properties
   (nullable or not; a `DateTime` as in M-3). Any other type, a property that is not stored, an expression that is no property, declaring
   either twice, or a lifetime that is not positive or longer than 1,000 years is an invalid declaration (M-9). The writing instance computes the
-  expiry from its `TimeProvider` and stores it with the record (`_expires`); a lifetime past the end of 9999 ends there.
+  expiry from its `TimeProvider` and stores it with the record (`_expires`); a lifetime past the end of 9999 ends there. Where the property and
+  `_expires` differ: E-11.
 - **E-2** From the expiry instant on (`now >= expiry` by the reading instance's `TimeProvider`) a record is invisible, as if deleted: to
   `GetAsync`, `GetManyAsync`, `FindByUniqueAsync`, every query and access path (`NewestFirst`, `LatestAsync`, `PageAsync`, `CountAsync`
   included), and `ModifyAsync`, which returns null without calling the change. Pages stay full (Q rules apply to the visible records). Records
@@ -1134,26 +1226,63 @@ Where API comments and this document are silent, behaviour is undefined and is n
 - **E-3** Writes treat an expired record as absent: `AddAsync` and `UpsertAsync` create a new record (new `AddedAt`, N-1), `ReplaceAsync` and
   `Replace` in a unit of work fail with `ConcurrencyException` (`Deleted`), `ModifyAsync` returns null, `DeleteAsync` returns false. Before
   that the write removes the expired record as purging would (E-5), and then continues; if that removal fails, the write fails and changes
-  nothing. Its unique values are free from the expiry instant: a write that takes one removes the expired holder first. A write that meets
+  nothing. The handler of E-9 is part of that removal. Its unique values are free from the expiry instant: a write that takes one removes the expired holder first. A write that meets
   more than ten expired records in a row gives up with `ConcurrencyException`. Upsert and Delete of an expiring store read the record first
   (no blind writes, W-2 still holds for Add).
 - **E-4** A write that gives a record a new expiry first lists it in a row of the reserved partition `~x(Kind)` of the same table, in a call
-  of its own that does not count for U-1 and U-3: Add of a record with expiry costs two calls. Writes that keep the expiry write no such row.
+  of its own that does not count for U-1 and U-3: Add of a record with expiry costs two calls. Writes that keep the expiry write no such row,
+  nor do writes of a store that purges by scan (E-10).
   Only purging removes these rows; a write that waits longer than half of `ClaimTimeout` before its batch writes its row again.
 - **E-5** `IExpiredRecords.PurgeAsync()` removes the records of every expiring store that have expired by the purging instance's clock;
   `PurgeAsync<T>()` those of one store (`InvalidOperationException` if it is not registered or does not expire). It reads only the rows of E-4
-  that are due, never the partitions of records, and deletes each record only if it is unchanged since it was read (ETag), through the normal
+  that are due, never the partitions of records (except E-10), and deletes each record only if it is unchanged since it was read (ETag), through the normal
   delete: index rows, claims, rows of N-7, long values and files go with it. It returns the number of records it removed. It removes rows of E-4
-  whose record is gone or expires later once it removed the record or the row is older than `ClaimTimeout`, so it never removes the row of
-  a write still in progress. A record it cannot remove does not stop the others: it throws the first failure at the end, and the next purge
+  whose record is gone or expires at another time (if no row lists it there, E-11) once it removed the record or the row is older than `ClaimTimeout`, so it never removes the row of
+  a write still in progress, nor one of another confined store of the same kind (K-11). A record it cannot remove does not stop the others: it throws the first failure at the end, and the next purge
   tries again. Several purges can run at once, alongside writes; each record is removed and counted once. Cancellation stops it between
   records.
 - **E-6** Every instance decides by its own clock: with clocks apart, a record can be visible on one instance and invisible on another for that
   difference, and the instance ahead removes it first.
 - **E-7** `ReindexAsync` lists the records that have an expiry but no row of E-4, such as those written before the declaration, so that
-  purging finds them. It does not remove rows of E-4.
+  purging finds them. It does not remove rows of E-4, and writes none for a store that purges by scan (E-10).
 - **E-8** `AddExpiryPurge(interval)` (positive, at most 30 days, else `ArgumentOutOfRangeException`) registers one hosted service that calls
   `IExpiredRecords.PurgeAsync()` (E-5) each `interval` of the registered `TimeProvider`, the first time one interval after the host has
   started; the start itself purges nothing and is not delayed. A purge that fails is logged and the next interval tries again; the service
   never ends because of it. Stopping the host cancels a purge in progress and ends the service without an error. Calling it again replaces
   the interval and still registers one service. Without the call nothing purges by itself.
+- **E-9** `AddExpiryHandler<T, THandler>()` registers an `IExpiryHandler<T>`, whose `BeforePurgeAsync` runs before an expired record is deleted,
+  whether by `PurgeAsync` or by a write that finds it in its way (E-3), and with the whole record, long values included. It does not run for a
+  `DeleteAsync` or `DeleteAllAsync` of a record that has not expired. Each call has a service scope of its own.
+  - One handler per type. A second one, or one for a type that is not registered or does not expire, is a `StoreConfigurationException` at the
+    first use of the library, whatever the order of `AddStore` and `AddExpiryHandler`.
+  - The record is read right before the call, behind a committed large unit (U-18); if it is gone, has changed since it was found expired, or has not
+    expired, the handler does not run. Afterwards exactly the version it got is deleted (ETag). The library holds no lock on the partition meanwhile
+    (a large unit gives its lock back first, U-12), so the handler may use the stores, also the same partition. A write to its own record is an
+    `InvalidOperationException`, as it would call the handler again without end.
+  - If it throws, or the record cannot be read, the record stays. A purge goes on with the other records and throws the first failure at the end
+    (E-5), the next one tries again; a write fails with that exception and changes nothing. A `StorageConflictException` or
+    `UnitOfWorkTooLargeException` of the handler's own writes arrives as the inner exception of an `InvalidOperationException`, so that nobody
+    takes it for the outcome of the write. Cancellation passes through.
+  - It can run more than once for a record: after a failure or a crash behind it, and in several purges and writes at once, of which one deletes
+    and counts the record. So it must be repeatable. By the time a slow handler ends, another instance can have added a new record under the same
+    key; it must work with what its record names, not with the key alone.
+  - An instance that does not see the record as expired - a release without the expiry, a clock behind (E-6) - can still change it while the handler
+    runs. The changed record then stays, although the handler has run for the version before.
+  - Without a handler purging and writes make the same calls as before; with one each removal reads the record once more.
+- **E-10** `ExpiresAt(x => x.Property, o => o.PurgeByScan())`: writes list no record (E-4), so an add costs one call, and `PurgeAsync` finds the records that
+  are due with a filter on the property, sent to the server, in the partitions (K-10) and keys (K-5) of the store. So it also finds
+  records written or changed by a release that does not know the expiry, without `ReindexAsync`. The service reads all records of the store for each
+  purge; it returns only those due, without their other columns. Where the server cannot compare the property (a codec without `Order`, M-13; a part of a raw
+  key), it returns all of them and the library decides. All else is as in E-5 and E-9.
+  - Together with `ExpireAfter` it is a `StoreConfigurationException`.
+  - Rows of E-4 from before the switch, or of instances still without it, change nothing about when a record expires. Each purge also reads those that are
+    due and removes them as in E-5, so they are gone once the last listed time and `ClaimTimeout` have passed.
+  - Switching back needs `ReindexAsync` (E-7): it lists the records written in between.
+- **E-11** A release that does not know the expiry can change the `ExpiresAt` property and leave `_expires` as it was. The property wins if it has a value; without
+  `ExpireAfter` it decides alone, and null means never. With `ExpireAfter` and no value in the property `_expires` counts, also if that
+  release has changed the property of `from` or cleared that of `ExpiresAt`. For rows the library wrote both agree. A value in a blob (M-6) or one that cannot
+  be read as a date counts as unknown, and then `_expires` decides.
+  - Reads, queries and writes follow at once. If such a release moved the expiry later, the purge that finds the row of E-4 due lists the record under
+    its real expiry before it removes that row, so a later purge finds it.
+  - If it moved the expiry earlier, the record is invisible from the new instant on, but purging finds it only at the time listed before, unless the store
+    purges by scan (E-10), a write meets it (E-3) or `ReindexAsync` has listed it (E-7).

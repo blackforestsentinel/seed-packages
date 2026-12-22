@@ -2,6 +2,19 @@ using Azure.Storage.Queues.Models;
 
 namespace Bfs.Seed.Storage;
 
+/// <summary>How the library writes the jobs of a queue (SPEC J-16). It reads every form, whatever is set.</summary>
+public enum JobWireFormat
+{
+    /// <summary>The job inside a message of the library; only consumers that use the library can read it. The default.</summary>
+    Envelope,
+
+    /// <summary>
+    /// The job's own JSON object with one more property, <c>$job</c>, for the library. A consumer that reads the job's JSON and
+    /// ignores unknown properties reads it as a message without envelope, e.g. a release from before the app used the library.
+    /// </summary>
+    Additive,
+}
+
 /// <summary>Declares the jobs of one queue.</summary>
 public sealed class JobQueueBuilder
 {
@@ -38,6 +51,22 @@ public sealed class JobQueueBuilder
     {
         ArgumentNullException.ThrowIfNull(parse);
         Legacy.Add(new LegacyJob(typeof(TJob), text => parse(text), jobId is null ? null : job => jobId((TJob)job)));
+        return this;
+    }
+
+    internal List<JobWireFormat> Formats { get; } = [];
+
+    /// <summary>
+    /// The form in which the jobs of this queue are sent, retries included; without it <see cref="JobWireFormat.Envelope"/>
+    /// (SPEC J-16 to J-22). It can be changed with messages waiting. With <see cref="JobWireFormat.Additive"/> every job of the queue must
+    /// serialize to a JSON object without a property <c>$job</c>, and what <see cref="SentinelStorageOptions.JsonOptions"/>
+    /// makes of it must be what the other consumers parse. They cannot read the check messages of
+    /// <see cref="IUnitOfWork.Enqueue{TJob}"/> either: set <see cref="SentinelStorageOptions.OutboxCheckQueue"/>.
+    /// Several calls for one queue must agree.
+    /// </summary>
+    public JobQueueBuilder SendAs(JobWireFormat format)
+    {
+        Formats.Add(format);
         return this;
     }
 }
@@ -88,7 +117,7 @@ public interface IJobQueue
     /// Sends a job to the queue its type is declared for and returns its id. To send it only together with a write, use
     /// <see cref="IUnitOfWork.Enqueue{TJob}"/> instead.
     /// </summary>
-    /// <exception cref="ArgumentException">the job's JSON has more than 30,000 characters or 40,000 bytes in UTF-8, or the job id is invalid</exception>
+    /// <exception cref="ArgumentException">the job's JSON has more than 30,000 characters or 40,000 bytes in UTF-8, the job id is invalid, or the queue is <see cref="JobWireFormat.Additive"/> and the job is not a JSON object or has a property <c>$job</c></exception>
     /// <exception cref="InvalidOperationException">the type is not declared with <see cref="SentinelStorageExtensions.AddJobQueue"/></exception>
     Task<string> EnqueueAsync<TJob>(TJob job, JobOptions? options = null, CancellationToken cancellationToken = default) where TJob : class;
 
@@ -173,7 +202,10 @@ public interface IFailedJobs
     /// <summary>One page, most recently failed first.</summary>
     Task<FailedJobPage> ListAsync(int size, string? cursor = null, CancellationToken cancellationToken = default);
 
-    /// <summary>Sends the job again as a first attempt with its job id and removes the entry; false when the entry does not exist.</summary>
+    /// <summary>
+    /// Sends the job again as a first attempt with its job id and removes the entry; false when the entry does not exist. It is
+    /// sent in the current format of its queue (SPEC J-14, J-19).
+    /// </summary>
     /// <exception cref="InvalidOperationException">the message could not be read, so there is nothing to send</exception>
     Task<bool> RetryAsync(string id, CancellationToken cancellationToken = default);
 

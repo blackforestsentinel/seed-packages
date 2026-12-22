@@ -6,7 +6,7 @@ public enum NameScope
     /// <summary>The tables and containers of the library itself, those named in <see cref="SentinelStorageOptions"/>.</summary>
     Library,
 
-    /// <summary>Also the tables of all stores and the job queues.</summary>
+    /// <summary>Also the tables of all stores, the job queues and <see cref="SentinelStorageOptions.RawFileContainers"/>.</summary>
     All,
 }
 
@@ -52,7 +52,7 @@ public sealed record StorageResource(StorageResourceKind Kind, string Name, IRea
 /// <param name="DeclaredName">The name as registered, without prefix and suffix.</param>
 /// <param name="Description">A sentence for people, such as the record type and its partitions.</param>
 /// <param name="OnDemand">True if nothing in the registration shows that the feature is used.</param>
-/// <param name="RecordType">The type of a store or job; null for the library's own resources.</param>
+/// <param name="RecordType">The type of a store or job; null for the library's own resources and for raw containers.</param>
 public sealed record StorageUse(StoragePurpose Purpose, string DeclaredName, string Description, bool OnDemand, Type? RecordType = null);
 
 /// <summary>The kind of a <see cref="StorageResource"/>.</summary>
@@ -97,4 +97,7 @@ public enum StoragePurpose
 
     /// <summary>The messages of a job queue.</summary>
     Jobs,
+
+    /// <summary>Files the app names itself, not tracked (<see cref="SentinelStorageOptions.RawFileContainers"/>).</summary>
+    RawFiles,
 }

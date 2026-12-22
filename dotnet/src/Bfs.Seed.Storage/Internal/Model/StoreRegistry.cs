@@ -6,6 +6,7 @@ namespace Bfs.Seed.Storage.Internal;
 internal sealed class StoreRegistry
 {
     private readonly Dictionary<Type, StoreModel> byType = [];
+    private readonly List<ExpiryHandler> expiryHandlers = [];
 
     public static StoreRegistry Of(IServiceCollection services)
     {
@@ -51,6 +52,26 @@ internal sealed class StoreRegistry
     }
 
     public IReadOnlyCollection<StoreModel> All => byType.Values;
+
+    public void AddExpiryHandler(ExpiryHandler handler) => expiryHandlers.Add(handler);
+
+    /// <summary>What runs before an expired record of the type is deleted (E-9); null: nothing.</summary>
+    public ExpiryHandler? ExpiryHandlerOf(Type type) => expiryHandlers.Find(h => h.RecordType == type);
+
+    /// <summary>E-9: handlers only for registered types that expire, one each.</summary>
+    public void ValidateExpiryHandlers()
+    {
+        foreach (var group in expiryHandlers.GroupBy(h => h.RecordType))
+        {
+            var name = group.First().HandlerType.Name;
+            if (!byType.TryGetValue(group.Key, out var model))
+                throw new StoreConfigurationException($"{name} handles the expiry of {group.Key.Name}, which is not registered with AddStore.");
+            if (model.Expiry is null)
+                throw new StoreConfigurationException($"{name} handles the expiry of {group.Key.Name}, whose records do not expire: declare ExpiresAt or ExpireAfter.");
+            if (group.Count() > 1)
+                throw new StoreConfigurationException($"{group.Key.Name} has more than one expiry handler: {string.Join(", ", group.Select(h => h.HandlerType.Name))}.");
+        }
+    }
 
     /// <summary>The store that owns a record: of the kind, and of the partition if several confined stores have that kind.</summary>
     public StoreModel? Find(string table, string? kind, string partitionKey) =>

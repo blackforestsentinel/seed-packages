@@ -325,6 +325,18 @@ internal sealed class GatedFileBackend(IFileBackend inner, BackupGate gate) : IF
         return await inner.UploadAsync(container, name, content, contentType, cancellationToken);
     }
 
+    public async Task<long> ReplaceAsync(string container, string name, Stream content, string contentType, CancellationToken cancellationToken = default)
+    {
+        await gate.WaitAsync(container, cancellationToken);
+        return await inner.ReplaceAsync(container, name, content, contentType, cancellationToken);
+    }
+
+    public Task<BlobPart?> ReadPartAsync(string container, string name, long offset, int count, ETag? version, CancellationToken cancellationToken = default) =>
+        inner.ReadPartAsync(container, name, offset, count, version, cancellationToken);
+
+    public Task<Uri> CreateFileUrlAsync(string container, string name, DateTimeOffset expiresAt, DateTimeOffset? windowStart, CancellationToken cancellationToken = default) =>
+        inner.CreateFileUrlAsync(container, name, expiresAt, windowStart, cancellationToken);
+
     public Task<long?> GetSizeAsync(string container, string name, CancellationToken cancellationToken = default) =>
         inner.GetSizeAsync(container, name, cancellationToken);
 

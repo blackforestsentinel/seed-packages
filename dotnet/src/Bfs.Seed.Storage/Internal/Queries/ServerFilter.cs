@@ -36,6 +36,23 @@ internal sealed class ServerFilter
         }
     }
 
+    /// <summary>
+    /// E-10: the rows whose date property is at or before <paramref name="now"/>, and those where only the library can tell; null if
+    /// the server cannot compare the property. Rows without the column are left out: they do not expire.
+    /// </summary>
+    public static TableFilter? NotAfter(StoreModel model, PropertyModel property, DateTimeOffset now)
+    {
+        // Rows of other code need not have the column of a part of a raw key (M-8, K-8).
+        if (model.RawKeys && property.IsKey)
+            return null;
+        object value = property.ValueType == typeof(DateTime) ? now.UtcDateTime : now;
+        if (ForValue(property, Comparison.LessOrEqual, value) is not { } filter)
+            return null;
+        return property.Codec.CanOverflow && !property.IsKey
+            ? new TableFilter.Or([filter, new TableFilter.Compare(RecordMapper.OverflowColumn, CompareOperator.GreaterThanOrEqual, "")])
+            : filter;
+    }
+
     private static ServerFilter Of(TableFilter filter) => new(filter);
 
     private static ServerFilter Any(IEnumerable<TableFilter> filters)

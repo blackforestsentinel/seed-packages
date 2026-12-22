@@ -99,14 +99,16 @@ public interface IUnitOfWork
 
     /// <summary>
     /// Sends a job after the commit, and only if the commit succeeds (SPEC J-8 to J-10). The job type must be declared with
-    /// <see cref="SentinelStorageExtensions.AddJobQueue"/>.
+    /// <see cref="SentinelStorageExtensions.AddJobQueue"/>. The check message of J-9 goes to the queue of the job, or for
+    /// <see cref="JobWireFormat.Additive"/> to <see cref="SentinelStorageOptions.OutboxCheckQueue"/> if that is set (SPEC J-21).
     /// </summary>
+    /// <exception cref="ArgumentException">the job or the options are invalid, as for <see cref="IJobQueue.EnqueueAsync"/></exception>
     IUnitOfWork Enqueue<TJob>(TJob job, JobOptions? options = null) where TJob : class;
 
     /// <summary>
     /// Sends a text as it is after the commit, and only if the commit succeeds, with the outbox of J-8 to J-10 (SPEC J-15). The
     /// check message goes to <paramref name="queue"/> if it is declared with <see cref="SentinelStorageExtensions.AddJobQueue"/>,
-    /// otherwise to <see cref="SentinelStorageOptions.OutboxCheckQueue"/>.
+    /// otherwise, and for <see cref="JobWireFormat.Additive"/> if it is set, to <see cref="SentinelStorageOptions.OutboxCheckQueue"/>.
     /// </summary>
     /// <exception cref="ArgumentException">the queue name, text or options are invalid, as for <see cref="IJobQueue.SendRawAsync"/></exception>
     /// <exception cref="InvalidOperationException">the queue is not declared and <see cref="SentinelStorageOptions.OutboxCheckQueue"/> is not set</exception>

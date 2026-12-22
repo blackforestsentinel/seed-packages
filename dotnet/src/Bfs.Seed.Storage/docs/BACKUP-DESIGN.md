@@ -3,7 +3,7 @@
 Status: **phase 1 (MVP) is implemented**; the rest is proposal. Date: 2026-12-19. **Section 17 describes what is built
 and overrides the earlier sections where they differ**: the decisions taken, the rules that changed (marked
 *[revised: 17]* below), the new rules BK-49 to BK-57, the API as built, and what is missing. Section 18 adds
-BK-58 to BK-65: names in shared accounts, further containers, sequences, expiry and the in-memory account. BK-66 (in
+BK-58 to BK-65 and BK-67: names in shared accounts, further and raw containers, sequences, expiry and the in-memory account. BK-66 (in
 17.1) says how a restore goes on after a crash behind its comparison with the snapshot. Nothing changes the
 existing public API or `SPEC.md`; everything is additive. Sections marked **normative** are written like `SPEC.md` and numbered `BK-n`, so
 that tests can name them once the feature is built. The other sections are rationale.
@@ -88,7 +88,8 @@ General rules for backups and resilient operation. The design refers to them as 
 
 - **BK-1** A snapshot contains, in full: every table of a registered store (records of all kinds, index rows, claim
   and newest-first partitions, outbox rows: everything in the table, reserved keys of K-5 included), `MigrationsTable`,
-  `FilesTable`, `LocksTable`, `CountersTable`, `FailedJobsTable`, the blobs of `OverflowContainer` and `FilesContainer`,
+  `FilesTable`, `LocksTable`, `CountersTable`, `FailedJobsTable`, the blobs of `OverflowContainer`, `FilesContainer`,
+  `FileContainers` (BK-62) and `RawFileContainers` (BK-67),
   and every table and container added with `IncludeTable`/`IncludeContainer`. Rows are stored raw, as the backend
   returns them, with their ETag; the library does not interpret records while backing up.
 - **BK-2** Scope is derived, not listed by hand: tables from the store registry and `SentinelStorageOptions`. When the
@@ -1157,6 +1158,17 @@ in the storage account (SPEC S-1).
   registered again after `AddBackups()`, resolving `IBackups` throws `InvalidOperationException` naming the order,
   before any backend is created or called; otherwise backups would read the backend from before while the app
   writes to the new one.
+- **BK-67** The containers of `SentinelStorageOptions.RawFileContainers` (SPEC F-33) are in the scope with role `Raw`. No row
+  names their files, so a snapshot holds everything the listing after the last pass shows, and a missing file cannot be
+  noticed. The files can be replaced and deleted at any time, so a name is not taken for a version: blobs are stored by
+  their ETag (BK-16), and one that changed between listing and copy is listed and copied again. If it changes then too, the
+  capture goes on with another pass (BK-11); a file that still changes in the last one is missing in the snapshot, which is
+  `Fuzzy` and names it as `BlobChanged`. One that was deleted meanwhile is left out. With the
+  write stop (BK-49) writes and deletes through `IRawFiles` wait until the raw containers are copied; without it they are as of
+  shortly after the tables, each file by itself, so a record that holds the path of a raw file can name one that is newer or
+  gone. Consistency (BK-10) says nothing about raw files. A restore brings back name, content and content type. A release that
+  does not know the role restores such a container like an included one.
 
 Tests: `BackupNameTests` (BK-58 to BK-61), `BackupShapeTests` and `BackupShapeFakeTests` (BK-62 to BK-64, drills
-per shape on the fakes, with short pages and on Azurite), `BackupInMemoryTests` (BK-65).
+per shape on the fakes, with short pages and on Azurite), `BackupInMemoryTests` (BK-65),
+`BackupRawFileTests` and `BackupRawFileAzureTests` (BK-67).

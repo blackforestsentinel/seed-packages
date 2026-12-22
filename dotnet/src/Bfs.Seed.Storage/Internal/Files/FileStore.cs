@@ -65,7 +65,9 @@ internal sealed class FileStore(StorageCore core) : IFileStore
         var container = Places.ContainerOf(Places.Of(file).Container);
         cancellationToken.ThrowIfCancellationRequested();
         var size = await core.FileBackend.GetSizeAsync(container, file.Name, cancellationToken) ?? throw FileTracker.NotFound(file.Name);
-        return new FileReadStream(core.FileBackend, container, file.Name, size);
+        return new FileReadStream(
+            async (offset, count, token) => (await core.FileBackend.ReadRangeAsync(container, file.Name, offset, count, token) ?? throw FileTracker.NotFound(file.Name)).ToMemory(),
+            size);
     }
 
     public async Task<bool> ExistsAsync(FileRef file, CancellationToken cancellationToken = default)
@@ -93,7 +95,7 @@ internal sealed class FileStore(StorageCore core) : IFileStore
         {
             var page = await core.FileBackend.ListAsync(container, prefix, size - items.Count, continuation, cancellationToken);
             foreach (var blob in page.Blobs)
-                items.Add(Entry(blob, declared));
+                items.Add(FileListing.Entry(blob, declared));
 
             continuation = page.Continuation;
         }
@@ -140,7 +142,7 @@ internal sealed class FileStore(StorageCore core) : IFileStore
                         continue;
                     if (items.Count == size)
                         return new FilePage(items, FileListing.WriteTrackedCursor(declared, prefix, continuation, items[^1].Name));
-                    items.Add(Entry(blob, declared));
+                    items.Add(FileListing.Entry(blob, declared));
                 }
             }
 
@@ -152,14 +154,7 @@ internal sealed class FileStore(StorageCore core) : IFileStore
         }
     }
 
-    private static FileEntry Entry(ListedBlob blob, string? container) => new()
-    {
-        Name = blob.Name,
-        Container = container,
-        Size = blob.Size,
-        ContentType = string.IsNullOrEmpty(blob.ContentType) ? FileListing.DefaultContentType : blob.ContentType,
-        LastModified = blob.LastModified,
-    };
+    public IRawFiles Raw(string container) => new RawFileStore(core, Places.ResolveRaw(container, nameof(container)));
 
     public Task<Uri> GetReadUrlAsync(FileRef file, TimeSpan validFor, bool asDownload = false, CancellationToken cancellationToken = default)
     {
@@ -210,7 +205,7 @@ internal sealed class FileStore(StorageCore core) : IFileStore
         while (true)
         {
             var row = await core.FileRows.GetByKeyAsync(uploadId, cancellationToken);
-            if (row is not { State: FileState.Free, Ticket: { } ticket } || core.Now - row.Since >= core.Options.FileGracePeriod)
+            if (row is not { State: FileState.Free, Ticket: { } ticket } || Places.IsRaw(row.Container) || core.Now - row.Since >= core.Options.FileGracePeriod)
                 throw FileTracker.NotFound(uploadId);
             var size = await core.FileBackend.GetSizeAsync(Places.ContainerOf(row.Container), row.Name, cancellationToken)
                 ?? throw FileTracker.NotFound(uploadId);
@@ -266,6 +261,9 @@ internal sealed class FileStore(StorageCore core) : IFileStore
         var deleted = 0;
         await foreach (var row in core.FileRows.OlderThanAsync(now - core.Options.FileGracePeriod, cancellationToken))
         {
+            // F-34: a container that is raw by now; what was tracked in it before is not the library's to delete.
+            if (Places.IsRaw(row.Container))
+                continue;
             if (row.Owner is not null)
             {
                 // Only the record knows whether the write that claimed the file took effect.
@@ -372,7 +370,7 @@ internal sealed class FileStore(StorageCore core) : IFileStore
     private FileId NewFile(FileUploadOptions? options) =>
         Places.NewFile(Places.Resolve(options?.Container, nameof(options)), options?.Folder, nameof(options));
 
-    private static void CheckContentType(string contentType)
+    internal static void CheckContentType(string contentType)
     {
         ArgumentNullException.ThrowIfNull(contentType);
         if (contentType.Any(c => c is < ' ' or > '~') || !MediaTypeHeaderValue.TryParse(contentType, out var parsed) || parsed.MediaType is null)

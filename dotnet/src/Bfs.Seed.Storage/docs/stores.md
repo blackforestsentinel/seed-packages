@@ -371,6 +371,33 @@ rows of each page in one query, so it costs about twice the requests, and a page
 keep the prefix narrow in a container that mostly holds blobs of other code. It also needs Storage Table Data Contributor,
 which the app has anyway. A cursor continues only a listing with the same `OnlyTracked`.
 
+### Raw files: by path, without tracking
+
+For apps that choose blob names themselves, overwrite files or keep plain names in their data:
+
+```csharp
+services.AddSentinelStorage(o => o.RawFileContainers = ["exports", "pictures"]);
+
+IRawFiles exports = files.Raw("exports");
+await exports.PutAsync($"{exportId}/project.json", stream, "application/json");    // overwrites; overwrite: false throws IOException
+await using Stream? content = await exports.OpenReadAsync($"{exportId}/project.json");                // null: not there
+int deleted = await exports.DeleteFolderAsync(exportId);                           // "4" never touches "42/..." nor a file named "4"
+
+// The same link all day, so that browsers can cache the picture; it works at least one more hour.
+Uri link = await files.Raw("pictures").GetReadUrlAsync(path, new ReadUrlOptions(TimeSpan.FromHours(1), StableFor: TimeSpan.FromDays(1)));
+```
+
+- **Nobody cleans up.** Raw files belong to no record, and `CleanupAsync` never touches them: delete them yourself.
+- **A container is raw or tracked, never both.** Declaring it as both is a `StoreConfigurationException`, and the other methods of
+  `IFileStore` refuse a raw container, also through `FileEntry.ToFileRef()`.
+- An overwrite is all or nothing, with content and content type. A stream that is open while the file is replaced throws an
+  `IOException` instead of mixing versions.
+- If `DeleteFolderAsync` throws an `AggregateException`, some files are left; call it again.
+- **Stable links**: `MinimumLifetime` and `StableFor` are at most 7 days together. With an account key every instance gives the same
+  link. With a managed identity it is the same within one instance until it restarts; other instances give other links. An
+  overwritten file keeps its link, so browsers may show the old content.
+- `NamePrefix` and `NameSuffix` apply to raw containers only with `NameScope.All`.
+
 ## Migrations
 
 ```csharp
@@ -437,6 +464,8 @@ await counters.AddAsync(new CounterKey("storage-bytes", tenant), bytes);        
 await counters.AddAsync(new CounterKey("images", tenant, CounterWindow.Day), -1, at: reservedAt); // give back in its window
 var history = await counters.GetHistoryAsync(new CounterKey("images", tenant, CounterWindow.Day), from, to);
 await counters.PurgeAsync("images", DateTimeOffset.UtcNow.AddDays(-90));            // nightly, from a timer
+await counters.DeleteAsync("images", $"{tenant}|{user}");                           // one scope, all windows and Total
+await counters.DeleteByScopePrefixAsync("images", $"{tenant}|");                    // every scope that starts like this
 ```
 
 Counters live in `sentinelcounters` and are safe across instances: no add is lost and no limit is exceeded. Values never go
@@ -444,6 +473,10 @@ below zero. Windows are in UTC: weeks start on Monday, months and years follow t
 may be repeated (a retried HTTP request, a redelivered job): repeating it in the same window then changes nothing. Without
 one, an error other than a conflict leaves open whether the add happened. `TryAddAllAsync` is not atomic across counters:
 others can see the first counters raised until a refusal gives the amount back.
+
+`DeleteAsync` and `DeleteByScopePrefixAsync` remove counters with their operation ids, per name; call them again after a
+failure. End a prefix with your separator, so that `tenant-4|` does not match `tenant-42`. A very long scope with special
+characters (hashed in the key) that was last written by 0.12.0 or earlier is found by its exact scope only (SPEC C-12).
 
 ## Sequences
 
@@ -473,6 +506,30 @@ From its expiry on a record is gone for every read, query and count, and writes 
 values are free again. `ExpireAfter` without `from` counts from the last write. `PurgeAsync` removes expired records with
 their index rows, claims, long values and files, and reads only what is due. Each instance decides by its own clock. Records
 written before the declaration expire by their properties; `ReindexAsync` lets the purge find them (SPEC E).
+
+If a record owns things the library does not track, such as blobs written past `IFileStore`, a handler removes them first:
+
+```csharp
+services.AddExpiryHandler<Attachment, DeleteAttachmentPictures>(); // one per type, resolved in a scope of its own
+
+public sealed class DeleteAttachmentPictures(IPictureStore pictures) : IExpiryHandler<Attachment>
+{
+    // Repeatable: it can run more than once for a record. What is gone already counts as done.
+    public Task BeforePurgeAsync(Attachment upload, CancellationToken token) => pictures.DeleteIfExistsAsync(upload.PictureNames, token);
+}
+```
+
+It gets the whole record, also when a write removes an expired record that is in its way. If it throws, the record stays and the
+next purge tries again; such a write fails and changes nothing. Delete what the record names, not what follows from its key: a new record may
+have the same key by then (SPEC E-9).
+
+`ExpiresAt(x => x.ExpiresAtUtc, o => o.PurgeByScan())` saves the extra call that lists each new record by its expiry. The purge
+then looks through the store with a filter on the server, so use it for small tables. It also finds records that an older release
+without the expiry wrote. Listing rows from before the switch do no harm: purges remove them as they come due. Switching back
+needs `ReindexAsync`. Not together with `ExpireAfter` (SPEC E-10).
+
+If an older release changes the `ExpiresAt` property, the property counts, not the expiry stored next to it. Moved earlier, the
+record is invisible in time, but without `PurgeByScan` it is only purged at the time listed before (SPEC E-11).
 
 To purge without a timer of your own, `services.AddExpiryPurge(TimeSpan.FromHours(6))` registers a hosted service that calls
 `PurgeAsync()` once per interval (first one interval after start, by the registered `TimeProvider`). A failed purge is logged
@@ -558,6 +615,34 @@ and `IUnitOfWork.EnqueueRaw(queue, text)` send a text as it is, e.g. for a consu
 guarantees hold for `EnqueueRaw`. For `EnqueueRaw` to a queue the app does not declare, set `OutboxCheckQueue` to a queue its
 dispatcher serves; the check message goes there.
 
+### Sharing a queue with a release without the library
+
+While an older release without the library still reads the queue (two environments on one account, or a rollback), send jobs
+additively. Then retries and new jobs keep the bare JSON it knows:
+
+```csharp
+.AddJobQueue("project-removals", q => q
+    .Job<ProjectRemoval>("project-removal")
+    .AcceptLegacy(Parse, job => job.TenantId)
+    .SendAs(JobWireFormat.Additive))   // default: Envelope
+```
+
+The message is the job's own JSON object with one more property, `$job`, which holds the job id, the attempt and the like. The
+dispatcher keeps its attempt count; other consumers ignore the property. It reads the envelope, additive and bare messages whatever is
+set, so the format can be switched either way with messages waiting. Mind:
+
+- The old release must be able to parse the JSON of **your job type**: a retry is written from the type with `JsonOptions`
+  (camelCase by default), not copied from the original text. If it expects `TenantId`, declare `[JsonPropertyName("TenantId")]` or set
+  `JsonOptions`. It must ignore unknown properties, which System.Text.Json does by default, except with
+  `UnmappedMemberHandling.Disallow`, for polymorphic types and with `ReferenceHandler.Preserve`.
+- The old release cannot read the check messages of units of work either. Set `OutboxCheckQueue` to a queue that only releases with the library
+  read, and give it a trigger that calls the dispatcher; otherwise the check messages go to the shared queue.
+- A job must serialize to a JSON object without a property `$job`; otherwise sending it is an `ArgumentException`. A bare message that
+  yields such a job runs once; if that fails, it is in `IFailedJobs` with its text.
+- Library releases up to 0.12.0 read additive messages only through `AcceptLegacy`, as bare ones that start at attempt 1. If one of them shares
+  the queue, first deploy a release that reads all forms everywhere, then the one with `SendAs(Additive)`.
+- Once no old release is left, remove `SendAs`.
+
 ## Existing tables: raw keys
 
 By default the library encodes keys, so that any text works as a key. A table that other code already fills has keys like
@@ -619,7 +704,7 @@ builder.Services.AddSentinelStorage(o =>
 ```
 
 `NamePrefix` and `NameSuffix` (lower-case letters and digits) are put around the library's own tables and containers, with
-`NameScope.All` also around store tables and job queues, so that several environments can share a storage account. The app
+`NameScope.All` also around store tables, job queues and `RawFileContainers`, so that several environments can share a storage account. The app
 keeps using the declared names (`AddStore("users", ...)`, `JobContext.Queue`); only queue triggers and infrastructure need
 the names in storage, which the manifest lists. Names that storage would refuse (too long after prefixing, two names that
 become one) are reported at the first use. **Changing prefix or suffix means other tables; existing data is not moved.**
@@ -663,7 +748,7 @@ a missing table shows here by name instead of as a 404 in the first request that
   let the caller decide how often it runs.
 - Locks, counters and the migrations table without a registered migration are not checked, because the declarations do not show that
   the app uses them. Name them to have them checked: `options.HealthOnDemand = [StoragePurpose.Locks, StoragePurpose.Counters]`.
-  Further `FileContainers` (read only), the `OutboxCheckQueue` and the state table of backups are checked when configured.
+  Further `FileContainers` (read only), `RawFileContainers`, the `OutboxCheckQueue` and the state table of backups are checked when configured.
 - Failures are logged as warnings (category `Bfs.Seed.Storage.Health`). `Error` can name the storage account: log it, but
   do not return it from a public endpoint.
 
@@ -808,6 +893,8 @@ await backups.PruneAsync(new PruneOptions(DryRun: false));   // the default is a
 - **Shared accounts.** With `NamePrefix`/`NameSuffix` a backup reads and a restore writes the tables and containers
   of its own environment only, the state table included (`<prefix>sentinelbackups<suffix>`). A snapshot keeps the
   declared names, so a snapshot of prod can be restored by an app with the prefix of staging into staging.
+- **Raw files.** `RawFileContainers` are backed up and restored whole. No record says which files must be there, so without
+  the write stop a record can name a raw file that was replaced or deleted before it was copied.
 - **Sequences.** After a restore a sequence goes on beyond every number a restored record uses. Numbers handed out
   after the snapshot are handed out again unless you restore with `RestoreOptions.SequenceJump`.
 - **Tests.** After `AddSentinelStorageInMemory()` (package Testing), `AddBackups()` works on the in-memory account;

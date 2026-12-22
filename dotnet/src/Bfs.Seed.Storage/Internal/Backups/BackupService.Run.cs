@@ -499,9 +499,9 @@ internal sealed partial class BackupService
                 if (containers.SkipWhile(c => c != container).All(c => c.Role == RoleIncluded))
                     await ReleaseGateAsync();
                 var failed = (await CopyAsync(container.Name, wanted, null, cancellationToken)).Failed.ToHashSet(StringComparer.Ordinal);
-                if (container.Role == RoleIncluded && failed.Count > 0)
+                if (container.Role is RoleIncluded or RoleRaw && failed.Count > 0)
                 {
-                    // BK-16: an app's own blob changed while it was copied; its new version is listed and copied once more.
+                    // BK-16, BK-67: an app's own blob changed while it was copied; its new version is listed and copied once more.
                     var again = await ListSourceAsync(container.Name, cancellationToken);
                     var retry = again.Values.Where(e => failed.Contains(e.Name)).ToList();
                     foreach (var name in failed)

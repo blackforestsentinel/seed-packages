@@ -11,6 +11,7 @@ internal sealed class JobRegistry
     private readonly Dictionary<(string Queue, string Kind), JobType> byKind = [];
     private readonly List<(Type Job, Type Handler)> handlers = [];
     private readonly HashSet<string> queues = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, JobWireFormat> formats = new(StringComparer.Ordinal);
     private readonly List<(JobType Type, LegacyJob Legacy)> legacyJobs = [];
 
     public static JobRegistry Of(IServiceCollection services)
@@ -23,7 +24,7 @@ internal sealed class JobRegistry
     }
 
     /// <summary>Checks everything before it declares anything, so that a mistake leaves the registry as it was.</summary>
-    public void AddQueue(string queueName, IReadOnlyList<(Type Type, string Kind)> jobs, IReadOnlyList<LegacyJob>? legacy = null)
+    public void AddQueue(string queueName, IReadOnlyList<(Type Type, string Kind)> jobs, IReadOnlyList<LegacyJob>? legacy = null, IReadOnlyList<JobWireFormat>? sendAs = null)
     {
         if (!IsQueueName(queueName))
         {
@@ -55,6 +56,19 @@ internal sealed class JobRegistry
                 throw new StoreConfigurationException($"AcceptLegacy<{accepted.Type.Name}> is called twice for queue {queueName}.");
         }
 
+        // J-16: all declarations of a queue that name a format name the same one.
+        JobWireFormat? format = formats.TryGetValue(queueName, out var known) ? known : null;
+        foreach (var given in sendAs ?? [])
+        {
+            if (!Enum.IsDefined(given))
+                throw new StoreConfigurationException($"SendAs({given}) for queue {queueName}: there is no such JobWireFormat.");
+            if (format is { } other && other != given)
+                throw new StoreConfigurationException($"Queue {queueName} is declared with SendAs({other}) and with SendAs({given}).");
+            format = given;
+        }
+
+        if (format is { } agreed)
+            formats[queueName] = agreed;
         queues.Add(queueName);
         foreach (var (type, kind) in jobs)
         {
@@ -72,6 +86,10 @@ internal sealed class JobRegistry
 
     /// <summary>Whether a queue is declared with AddJobQueue, with or without jobs.</summary>
     public bool IsDeclared(string queue) => queues.Contains(queue);
+
+    /// <summary>J-16: the format in which jobs are sent to a queue; null for a queue that is not declared.</summary>
+    public JobWireFormat? FormatOf(string queue) =>
+        !IsDeclared(queue) ? null : formats.GetValueOrDefault(queue, JobWireFormat.Envelope);
 
     /// <summary>J-12: the parsers of messages without envelope, in the order of declaration.</summary>
     public IReadOnlyList<(JobType Type, LegacyJob Legacy)> LegacyJobs => legacyJobs;
@@ -101,7 +119,7 @@ internal sealed class JobRegistry
         && name.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' or '-')
         && name[0] != '-' && name[^1] != '-' && !name.Contains("--", StringComparison.Ordinal);
 
-    private static bool IsKind(string? kind) =>
+    public static bool IsKind(string? kind) =>
         kind is { Length: >= 1 and <= MaxKindLength } && kind.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 }
 

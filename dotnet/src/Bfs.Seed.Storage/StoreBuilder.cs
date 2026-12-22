@@ -250,6 +250,19 @@ public sealed class StoreBuilder<T> where T : class
     }
 
     /// <summary>
+    /// Like <see cref="ExpiresAt(Expression{Func{T, object}})"/>, with choices: <c>ExpiresAt(x => x.ExpiresAtUtc, o => o.PurgeByScan())</c>
+    /// (SPEC E-10).
+    /// </summary>
+    public StoreBuilder<T> ExpiresAt(Expression<Func<T, object?>> property, Action<ExpiryOptions> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        var options = new ExpiryOptions();
+        configure(options);
+        declaration.ExpiresAt(property, options);
+        return this;
+    }
+
+    /// <summary>
     /// Stores a property that M-2 stores as JSON with these options instead of <see cref="SentinelStorageOptions.JsonOptions"/>,
     /// e.g. a nested object as one JSON document column in PascalCase (SPEC M-14).
     /// </summary>
@@ -261,7 +274,7 @@ public sealed class StoreBuilder<T> where T : class
 
     /// <summary>
     /// Records expire <paramref name="lifetime"/> after the value of <paramref name="from"/>, a date property, or, without one or
-    /// where it is null, after their last write. Where <see cref="ExpiresAt"/> gives a time, that one counts (SPEC section E).
+    /// where it is null, after their last write. Where <see cref="ExpiresAt(Expression{Func{T, object}})"/> gives a time, that one counts (SPEC section E).
     /// </summary>
     public StoreBuilder<T> ExpireAfter(TimeSpan lifetime, Expression<Func<T, object?>>? from = null)
     {

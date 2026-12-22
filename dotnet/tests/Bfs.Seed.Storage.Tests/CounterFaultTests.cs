@@ -335,6 +335,97 @@ public sealed class CounterFaultTests() : FakeStorageTest
         Check.Equal((5L, 10L), (await other.GetAsync(user), await other.GetAsync(tenant)), "Both counters have the amount exactly once.");
     }
 
+    // C-11, C-12
+
+    [StorageTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Rule", "C-11")]
+    [Trait("Rule", "C-12")]
+    public async Task A_delete_that_fails_at_any_batch_is_finished_by_calling_it_again(bool byPrefix)
+    {
+        for (var n = 1; ; n++)
+        {
+            Assert.True(n < 20, "More than 20 batches.");
+            await using var test = new CounterFaultTests();
+            if (!await test.DeleteAfterFaultAsync(byPrefix, n))
+            {
+                Assert.True(n > 3, "Several batches were hit.");
+                break;
+            }
+        }
+    }
+
+    /// <summary>Fails the n-th write of a delete and repeats it; false when the delete has fewer writes.</summary>
+    private async Task<bool> DeleteAfterFaultAsync(bool byPrefix, int n)
+    {
+        var scope = new string('|', 90) + "1";
+        var other = Instance().Counters;
+        CounterKey[] keys = [new("n", scope), new("n", scope, CounterWindow.Day)];
+        for (var i = 0; i < 105; i++)
+        {
+            await other.AddAsync(keys[0], 1, operationId: $"op{i}");
+        }
+
+        await other.AddAsync(keys[1], 1, operationId: "op");
+        // As an older release left them: the operation ids carry no column, only the counters do.
+        foreach (var row in (await RawRowsAsync(Env.CountersTable)).Where(r => r.RowKey.StartsWith("o,", StringComparison.Ordinal)))
+        {
+            await Raw.ExecuteAsync(Env.CountersTable, [new RowOperation(RowOperationKind.Upsert, row.PartitionKey, row.RowKey, new Dictionary<string, object> { ["Amount"] = 1L })]);
+        }
+
+        var host = Instance();
+        host.Fake.FailBefore(CounterWrite, new InvalidDataException("injected"), n);
+        Func<ICounters, Task<int>> delete = c => byPrefix ? c.DeleteByScopePrefixAsync("n", "|") : c.DeleteAsync("n", scope);
+        if (await Check.Capture(() => delete(host.Counters)) is null)
+        {
+            return false;
+        }
+
+        await delete(Instance().Counters);
+
+        Check.Equal(0, (await RawRowsAsync(Env.CountersTable)).Count, $"Nothing is left after the second call (fault at write {n}).");
+        return true;
+    }
+
+    [StorageTheory]
+    [InlineData("s")]
+    [InlineData("||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||||")]
+    [Trait("Rule", "C-11")]
+    public async Task An_add_between_the_read_and_the_delete_leaves_no_operation_id_without_its_counter(string scope)
+    {
+        var key = new CounterKey("n", scope, CounterWindow.Day);
+        var other = Instance().Counters;
+        await other.AddAsync(key, 1, operationId: "before");
+        var host = Instance();
+        host.Fake.RunBefore(CounterWrite, async () => await other.AddAsync(key, 1, operationId: "between"));
+
+        Check.Equal(1, await host.Counters.DeleteAsync("n", scope), "One window.");
+
+        Check.Equal(0, (await RawRowsAsync(Env.CountersTable)).Count, "The counter and both ids are gone.");
+    }
+
+    [StorageFact]
+    [Trait("Rule", "C-11")]
+    public async Task A_counter_that_changes_before_every_delete_is_removed_after_20_conflicts()
+    {
+        var key = new CounterKey("n", "s", CounterWindow.Day);
+        var other = Instance().Counters;
+        await other.AddAsync(key);
+        var host = Instance();
+        var adds = 0;
+        host.Fake.RunBefore(CounterWrite, async () =>
+        {
+            adds++;
+            await other.AddAsync(key);
+        }, times: int.MaxValue);
+
+        Check.Equal(1, await host.Counters.DeleteAsync("n", "s"), "One window.");
+
+        Check.Equal(21, adds, "Twenty conflicts, then an unconditional delete.");
+        Check.Equal(0L, await other.GetAsync(key), "Deleted.");
+    }
+
     public static TheoryData<string, bool> RepeatFaults
     {
         get

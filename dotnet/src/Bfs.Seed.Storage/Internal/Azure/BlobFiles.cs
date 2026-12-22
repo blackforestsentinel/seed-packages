@@ -26,8 +26,62 @@ internal sealed class BlobFiles(SeedStorageClients clients)
     {
         ArgumentNullException.ThrowIfNull(content);
         var blob = (await clients.GetContainerAsync(container, cancellationToken)).GetBlockBlobClient(name);
-        var headers = new BlobHttpHeaders { ContentType = contentType };
         var mark = Guid.NewGuid().ToString("N");
+        try
+        {
+            return await SendAsync(blob, content, contentType, mark, MustNotExist, cancellationToken);
+        }
+        catch (RequestFailedException exception) when (exception.Status is 409 or 412)
+        {
+            if (await FindOwnAsync(blob, mark) is { } existing)
+                return existing.Size;
+            throw new IOException($"Blob {name} exists in {container}.", exception);
+        }
+        catch
+        {
+            await Quietly.RunAsync(async () =>
+            {
+                // F-35: only this version; another writer may put a file under the name meanwhile.
+                if (await FindOwnAsync(blob, mark) is { } own)
+                    await blob.DeleteIfExistsAsync(DeleteSnapshotsOption.IncludeSnapshots, new BlobRequestConditions { IfMatch = own.Version }, CancellationToken.None);
+            });
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Creates or replaces a blob (F-35). Unlike after <see cref="UploadAsync"/> nothing is cleaned up: the blob under the name is
+    /// the old one or, after a lost answer, the new one, and deleting either would lose the file.
+    /// </summary>
+    public async Task<long> ReplaceAsync(string container, string name, Stream content, string contentType, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        var blob = (await clients.GetContainerAsync(container, cancellationToken)).GetBlockBlobClient(name);
+        var mark = Guid.NewGuid().ToString("N");
+        try
+        {
+            return await SendAsync(blob, content, contentType, mark, null, cancellationToken);
+        }
+        catch (Exception exception) when (exception is RequestFailedException or AggregateException && !cancellationToken.IsCancellationRequested)
+        {
+            // The write took effect if the blob has our mark: only its answer was lost, or that of a repeated request.
+            (long Size, ETag Version)? written = null;
+            await Quietly.RunAsync(async () => written = await FindOwnAsync(blob, mark));
+            if (written is { } own)
+                return own.Size;
+
+            // Every write of a blob discards the parts that others have sent for it.
+            if (exception is RequestFailedException { Status: 400 } rejected && rejected.ErrorCode == BlobErrorCode.InvalidBlockList)
+                throw new IOException($"Another writer replaced blob {name} in {container} at the same time.", exception);
+            throw;
+        }
+    }
+
+    /// <summary>Sends the content, small ones with one request, others in parts that the last request puts together. That request also sets the content type.</summary>
+    private static async Task<long> SendAsync(
+        BlockBlobClient blob, Stream content, string contentType, string mark, BlobRequestConditions? conditions, CancellationToken cancellationToken)
+    {
+        var headers = new BlobHttpHeaders { ContentType = contentType };
         var metadata = new Dictionary<string, string> { [UploadMark] = mark };
         var buffer = ArrayPool<byte>.Shared.Rent(PartSize);
         try
@@ -36,7 +90,7 @@ internal sealed class BlobFiles(SeedStorageClients clients)
             if (count < PartSize)
             {
                 using var part = new MemoryStream(buffer, 0, count, writable: false);
-                await blob.UploadAsync(part, new BlobUploadOptions { HttpHeaders = headers, Metadata = metadata, Conditions = MustNotExist }, cancellationToken);
+                await blob.UploadAsync(part, new BlobUploadOptions { HttpHeaders = headers, Metadata = metadata, Conditions = conditions }, cancellationToken);
                 return count;
             }
 
@@ -53,23 +107,8 @@ internal sealed class BlobFiles(SeedStorageClients clients)
             }
 
             await blob.CommitBlockListAsync(
-                parts, new CommitBlockListOptions { HttpHeaders = headers, Metadata = metadata, Conditions = MustNotExist }, cancellationToken);
+                parts, new CommitBlockListOptions { HttpHeaders = headers, Metadata = metadata, Conditions = conditions }, cancellationToken);
             return size;
-        }
-        catch (RequestFailedException exception) when (exception.Status is 409 or 412)
-        {
-            if (await FindOwnAsync(blob, mark) is { } existing)
-                return existing;
-            throw new IOException($"Blob {name} exists in {container}.", exception);
-        }
-        catch
-        {
-            await Quietly.RunAsync(async () =>
-            {
-                if (await FindOwnAsync(blob, mark) is not null)
-                    await blob.DeleteIfExistsAsync(DeleteSnapshotsOption.IncludeSnapshots, cancellationToken: CancellationToken.None);
-            });
-            throw;
         }
         finally
         {
@@ -112,6 +151,51 @@ internal sealed class BlobFiles(SeedStorageClients clients)
         }
     }
 
+    public async Task<BlobPart?> ReadPartAsync(string container, string name, long offset, int count, ETag? version, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+        var blob = (await clients.GetContainerAsync(container, cancellationToken)).GetBlobClient(name);
+        var conditions = version is { } wanted ? new BlobRequestConditions { IfMatch = wanted } : null;
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                try
+                {
+                    var options = new BlobDownloadOptions { Range = new HttpRange(offset, count), Conditions = conditions };
+                    var result = (await blob.DownloadContentAsync(options, cancellationToken)).Value;
+                    // "bytes 0-3/10"; Azurite answers a range behind the end with an impossible one.
+                    var range = result.Details.ContentRange ?? "";
+                    var size = long.TryParse(range.AsSpan(range.LastIndexOf('/') + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var whole) ? whole : result.Details.ContentLength;
+                    return new BlobPart(result.Content, size, result.Details.ETag);
+                }
+                catch (RequestFailedException exception) when (exception.Status == 416)
+                {
+                    // Nothing at the offset, e.g. an empty blob.
+                    var properties = (await blob.GetPropertiesAsync(conditions, cancellationToken)).Value;
+                    if (properties.ContentLength <= offset)
+                        return new BlobPart(BinaryData.Empty, properties.ContentLength, properties.ETag);
+
+                    // Replaced by a longer one between the two requests.
+                    if (attempt == 5)
+                        throw new IOException($"Blob {name} in {container} keeps changing.", exception);
+                }
+            }
+            catch (RequestFailedException exception) when (exception.Status == 412)
+            {
+                // A missing blob fails the condition as well.
+                if (await GetSizeAsync(container, name, cancellationToken) is null)
+                    return null;
+                throw new IOException($"Blob {name} in {container} was replaced while it was read.", exception);
+            }
+            catch (RequestFailedException exception) when (IsMissing(exception))
+            {
+                return null;
+            }
+        }
+    }
+
     public async Task<bool> DeleteAsync(string container, string name, CancellationToken cancellationToken)
     {
         var blob = (await clients.GetContainerAsync(container, cancellationToken)).GetBlobClient(name);
@@ -143,12 +227,12 @@ internal sealed class BlobFiles(SeedStorageClients clients)
 
     private static bool IsMissing(RequestFailedException exception) => exception.Status == 404 && exception.ErrorCode != BlobErrorCode.ContainerNotFound;
 
-    private static async Task<long?> FindOwnAsync(BlockBlobClient blob, string mark)
+    private static async Task<(long Size, ETag Version)?> FindOwnAsync(BlockBlobClient blob, string mark)
     {
         try
         {
             var properties = (await blob.GetPropertiesAsync(cancellationToken: CancellationToken.None)).Value;
-            return properties.Metadata.TryGetValue(UploadMark, out var found) && found == mark ? properties.ContentLength : null;
+            return properties.Metadata.TryGetValue(UploadMark, out var found) && found == mark ? (properties.ContentLength, properties.ETag) : null;
         }
         catch (RequestFailedException exception) when (exception.Status == 404)
         {

@@ -1,9 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Datenhaltung für Azure Functions (dotnet-isolated) in Sentinel-Seed-Projekten: Clients für Table, Blob und Queue per Managed Identity oder Azurite, Table-Repository mit ETag, Partitionen je Person oder Tenant.</Description>
+    <Description>Datenhaltung für Azure Functions (dotnet-isolated) in Sentinel-Seed-Projekten: Clients für Table, Blob und Queue per Managed Identity oder Azurite; typisierte Stores auf Table Storage mit Transaktionen, Indizes, Abfragen mit Paging, Migrationen, Dateien in Blob Storage, Jobs mit Outbox, Locks, Zählern und Backups.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <PackageTags>$(PackageTags);azure-storage;table-storage;queue-storage</PackageTags>
+    <PackageTags>$(PackageTags);azure-storage;table-storage;queue-storage;blob-storage</PackageTags>
+    <!-- StrictJson: Der Encoder von System.Text.Json nimmt seinen Text als Zeiger. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

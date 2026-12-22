@@ -3,10 +3,13 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
+    <!-- xUnit1051: every test has a timeout of its own (StorageFact), passing the test token everywhere would only hide the calls. -->
+    <NoWarn>$(NoWarn);xUnit1051</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="xunit.v3" Version="4.0.1" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.1" />
+    <PackageReference Include="xunit.v3" Version="4.0.4" />
   </ItemGroup>
 
   <ItemGroup>
@@ -15,6 +18,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Bfs.Seed.Storage\Bfs.Seed.Storage.csproj" />
+    <ProjectReference Include="..\..\src\Bfs.Seed.Storage.Testing\Bfs.Seed.Storage.Testing.csproj" />
+    <ProjectReference Include="..\..\src\Bfs.Seed.Storage.Ftps\Bfs.Seed.Storage.Ftps.csproj" />
   </ItemGroup>
 
 </Project>

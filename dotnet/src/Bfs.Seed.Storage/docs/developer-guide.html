@@ -1,0 +1,1296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bfs.Seed.Storage developer guide</title>
+<meta name="description" content="Developer guide for Bfs.Seed.Storage: typed stores on Azure Table Storage with transactions, indexes, paging, files, locks, counters, jobs and backups, with code examples for every feature.">
+<meta name="color-scheme" content="light dark">
+<script>document.documentElement.classList.add("js");</script>
+<style>
+/*
+  Design values: system font, cool-tinted greys, blue primary, 6px controls, 12px containers,
+  4px spacing base.
+  Token layers: primitives (--neutral-*, --primary-*, ...) -> semantic (--text-*, --surface-*, ...)
+  -> components. Components never read primitives and contain no free values.
+  Colours are OKLCH. light-dark() picks the scheme; [data-theme] overrides the system setting.
+*/
+:root {
+  color-scheme: light dark;
+
+  /* Primitives, light */
+  --neutral-0: oklch(1 0 0);
+  --neutral-50: oklch(0.985 0.003 250);
+  --neutral-100: oklch(0.955 0.007 250);
+  --neutral-200: oklch(0.91 0.01 252);
+  --neutral-400: oklch(0.6 0.022 258);
+  --neutral-500: oklch(0.52 0.027 264);
+  --neutral-600: oklch(0.45 0.03 257);
+  --neutral-900: oklch(0.21 0.034 265);
+  --primary-50: oklch(0.97 0.014 255);
+  --primary-100: oklch(0.93 0.032 255);
+  --primary-600: oklch(0.55 0.2 258);
+  --primary-700: oklch(0.48 0.18 262);
+  --amber-50: oklch(0.96 0.045 85);
+  --amber-500: oklch(0.58 0.12 70);
+  --amber-800: oklch(0.4 0.09 65);
+  /* Primitives, dark (own scheme, not inverted) */
+  --neutral-d950: oklch(0.15 0.008 260);
+  --neutral-d900: oklch(0.17 0.01 260);
+  --neutral-d800: oklch(0.21 0.012 260);
+  --neutral-d700: oklch(0.25 0.014 260);
+  --neutral-d600: oklch(0.33 0.015 260);
+  --neutral-d500: oklch(0.58 0.02 260);
+  --neutral-d300: oklch(0.72 0.02 260);
+  --neutral-d200: oklch(0.82 0.015 260);
+  --neutral-d100: oklch(0.93 0.01 260);
+  --primary-d900: oklch(0.29 0.07 258);
+  --primary-d300: oklch(0.76 0.12 255);
+  --primary-d200: oklch(0.83 0.1 255);
+  --amber-d900: oklch(0.27 0.045 80);
+  --amber-d500: oklch(0.72 0.14 80);
+  --amber-d200: oklch(0.86 0.11 85);
+
+  /* Semantic colour tokens */
+  --surface-page: light-dark(var(--neutral-50), var(--neutral-d900));
+  --surface-raised: light-dark(var(--neutral-0), var(--neutral-d800));
+  --surface-code: light-dark(var(--neutral-100), var(--neutral-d950));
+  --surface-code-bar: light-dark(var(--neutral-200), var(--neutral-d700));
+  --text-primary: light-dark(var(--neutral-900), var(--neutral-d100));
+  --text-secondary: light-dark(var(--neutral-600), var(--neutral-d200));
+  --text-tertiary: light-dark(var(--neutral-500), var(--neutral-d300));
+  --border-subtle: light-dark(var(--neutral-200), var(--neutral-d600));
+  --border-control: light-dark(var(--neutral-400), var(--neutral-d500));
+  --action-link: light-dark(var(--primary-700), var(--primary-d200));
+  --action-link-hover: light-dark(var(--primary-600), var(--primary-d300));
+  --action-active-bg: light-dark(var(--primary-100), var(--primary-d900));
+  --action-active-text: light-dark(var(--primary-700), var(--primary-d200));
+  --focus-ring: light-dark(var(--primary-600), var(--primary-d300));
+  --status-info-bg: light-dark(var(--primary-50), var(--primary-d900));
+  --status-info-accent: light-dark(var(--primary-600), var(--primary-d300));
+  --status-info-text: light-dark(var(--primary-700), var(--primary-d200));
+  --status-warn-bg: light-dark(var(--amber-50), var(--amber-d900));
+  --status-warn-accent: light-dark(var(--amber-500), var(--amber-d500));
+  --status-warn-text: light-dark(var(--amber-800), var(--amber-d200));
+  --code-keyword: light-dark(oklch(0.45 0.17 305), oklch(0.8 0.11 305));
+  --code-string: light-dark(oklch(0.45 0.11 155), oklch(0.82 0.11 155));
+  --code-comment: light-dark(oklch(0.48 0.02 255), oklch(0.72 0.02 255));
+  --code-type: light-dark(oklch(0.45 0.13 245), oklch(0.8 0.1 245));
+  --code-number: light-dark(oklch(0.48 0.13 55), oklch(0.82 0.11 60));
+
+  /* Type scale (rem), weights, line heights, tracking */
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-xl: 1.25rem;
+  --text-2xl: 1.5rem;
+  --text-3xl: 1.875rem;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --lh-body: 1.5;
+  --lh-heading: 1.25;
+  --tracking-label: 0.06em;
+  --tracking-title: -0.02em;
+
+  /* Spacing (4px base), radius, sizes */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-12: 3rem;
+  --space-16: 4rem;
+  --radius-control: 0.375rem;
+  --radius-container: 0.75rem;
+  --size-sidebar: 16rem;
+  --size-content: 56rem;
+  --measure: 65ch;
+  --control-h: 2rem;
+  --bw: 1px;
+  --bw-focus: 3px;
+  --bw-accent: 4px;
+  --icon: 1.25em;
+  --focus-offset: 2px;
+  --size-copy-state: 4.5rem;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+/* Touch devices get larger targets, independent of device class (04 section 13). */
+@media (pointer: coarse) { :root { --control-h: 2.75rem; } }
+/* Nutzer wants more contrast: strengthen the quiet greys (05 section 11). */
+@media (prefers-contrast: more) {
+  :root { --text-tertiary: var(--text-secondary); --border-subtle: var(--border-control); }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-padding-top: var(--space-4); -webkit-text-size-adjust: 100%; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+body {
+  margin: 0;
+  background: var(--surface-page);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: var(--text-base);
+  line-height: var(--lh-body);
+}
+
+a { color: var(--action-link); text-underline-offset: var(--space-1); }
+a:hover { color: var(--action-link-hover); }
+:focus-visible { outline: var(--bw-focus) solid var(--focus-ring); outline-offset: var(--focus-offset); border-radius: var(--radius-control); }
+main:focus { outline: none; }
+
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+.skip-link { position: absolute; inset-inline-start: var(--space-4); inset-block-start: var(--space-4); z-index: 2; padding: var(--space-2) var(--space-4); background: var(--surface-raised); color: var(--text-primary); border: var(--bw) solid var(--border-control); border-radius: var(--radius-control); transform: translateY(-300%); }
+.skip-link:focus { transform: none; }
+
+/* Icons: one set of simple line icons, sized with the text. */
+.icon { width: var(--icon); height: var(--icon); flex-shrink: 0; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Shell: base layout is phone-portrait (mobile first): navigation block above the content. */
+.shell { min-height: 100dvh; }
+.side { background: var(--surface-raised); padding: var(--space-4); }
+.side-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+/* The name breaks only where it cannot fit a line of its own; the theme button wraps below it first. */
+.brand { margin: 0; font-weight: var(--fw-semibold); line-height: var(--lh-heading); overflow-wrap: break-word; }
+.brand small { display: block; font-weight: var(--fw-regular); font-size: var(--text-sm); color: var(--text-secondary); }
+.btn {
+  font: inherit; font-size: var(--text-sm); font-weight: var(--fw-medium); cursor: pointer;
+  min-height: var(--control-h); min-width: var(--control-h); padding: 0 var(--space-3);
+  color: var(--text-primary); background: var(--surface-raised);
+  border: var(--bw) solid var(--border-control); border-radius: var(--radius-control);
+}
+.btn:hover { border-color: var(--action-link); color: var(--action-link); }
+.btn[aria-pressed="true"] { background: var(--action-active-bg); color: var(--action-active-text); }
+.js .theme-toggle { display: inline-block; }
+.theme-toggle { display: none; flex-shrink: 0; }
+
+.toc { margin-block-start: var(--space-4); }
+.toc > summary { cursor: pointer; padding-block: var(--space-2); font-weight: var(--fw-medium); border-radius: var(--radius-control); }
+.toc nav { margin-block-start: var(--space-2); }
+.nav-group { margin: var(--space-3) 0 var(--space-1); font-size: var(--text-xs); font-weight: var(--fw-semibold); letter-spacing: var(--tracking-label); text-transform: uppercase; color: var(--text-secondary); }
+.side ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.side li { margin: 0; }
+.side li a {
+  display: flex; align-items: center; min-height: var(--control-h); padding: 0 var(--space-3);
+  border-radius: var(--radius-control); color: var(--text-primary); text-decoration: none; font-size: var(--text-sm);
+}
+.side li a:hover { background: var(--surface-code); color: var(--text-primary); }
+.side li a[aria-current="location"] { background: var(--action-active-bg); color: var(--action-active-text); font-weight: var(--fw-semibold); }
+
+main { padding: var(--space-6) var(--space-4) var(--space-12); min-width: 0; }
+.col { max-width: var(--size-content); margin-inline: auto; }
+.intro h1 { margin: 0 0 var(--space-3); font-size: var(--text-3xl); line-height: var(--lh-heading); font-weight: var(--fw-semibold); letter-spacing: var(--tracking-title); text-wrap: balance; overflow-wrap: anywhere; }
+.intro p { margin: 0; max-width: var(--measure); color: var(--text-secondary); }
+
+section { margin-block-start: var(--space-16); }
+.col section > * + * { margin-block: var(--space-4) 0; }
+h2, h3 { text-wrap: balance; line-height: var(--lh-heading); font-weight: var(--fw-semibold); margin: 0; }
+h2 { font-size: var(--text-2xl); letter-spacing: var(--tracking-title); }
+.col section > h3 { margin-block-start: var(--space-8); font-size: var(--text-xl); }
+.col section > h2 + *, .col section > h3 + * { margin-block-start: var(--space-2); }
+p, ul, ol { max-width: var(--measure); }
+p { margin: 0; text-wrap: pretty; hyphens: auto; }
+ul, ol { margin: 0; padding-inline-start: var(--space-6); }
+li + li { margin-block-start: var(--space-1); }
+code { font-family: var(--font-mono); font-size: 0.875em; font-variant-numeric: tabular-nums slashed-zero; background: var(--surface-code); padding: 0.1em var(--space-1); border-radius: var(--radius-control); overflow-wrap: anywhere; }
+.rule { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--text-secondary); white-space: nowrap; }
+
+/* Code blocks: separated by tone, no frame. */
+.code { background: var(--surface-code); border-radius: var(--radius-container); overflow: hidden; max-width: 100%; }
+.code-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4); background: var(--surface-code-bar); font-size: var(--text-sm); color: var(--text-secondary); }
+.code-bar .lang { font-weight: var(--fw-medium); }
+.code-actions { display: flex; align-items: center; gap: var(--space-3); }
+.copy-state { min-width: var(--size-copy-state); text-align: end; color: var(--text-primary); }
+.copy { display: none; }
+.js .copy { display: inline-block; }
+/* Code shows the characters a reader types: no ligatures such as => drawn as an arrow (Cascadia Code, Fira Code). */
+code, pre { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
+.code pre { margin: 0; padding: var(--space-3) var(--space-4); overflow-x: auto; tab-size: 4; }
+.code pre:focus-visible, .table-wrap:focus-visible { outline-offset: calc(-1 * var(--bw-focus)); }
+.code pre code { background: none; padding: 0; border-radius: 0; font-size: var(--text-sm); line-height: var(--lh-body); white-space: pre; display: block; overflow-wrap: normal; }
+.k { color: var(--code-keyword); }
+.s { color: var(--code-string); }
+.c { color: var(--code-comment); font-style: italic; }
+.t { color: var(--code-type); }
+.n { color: var(--code-number); }
+
+/* Callouts: status colour is paired with an icon and a visible title (WCAG 1.4.1). */
+.callout { padding: var(--space-4); border-inline-start: var(--bw-accent) solid var(--callout-accent); border-radius: 0 var(--radius-container) var(--radius-container) 0; background: var(--callout-bg); max-width: calc(var(--measure) + 2 * var(--space-4) + var(--bw-accent)); }
+.callout-warn { --callout-bg: var(--status-warn-bg); --callout-accent: var(--status-warn-accent); --callout-text: var(--status-warn-text); }
+.callout-info { --callout-bg: var(--status-info-bg); --callout-accent: var(--status-info-accent); --callout-text: var(--status-info-text); }
+.callout .callout-title { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-2); font-size: var(--text-sm); font-weight: var(--fw-semibold); color: var(--callout-text); }
+.callout ul { margin: 0; padding-inline-start: var(--space-4); }
+.callout p:not(.callout-title) { margin: 0; }
+
+/* Tables: horizontal rules only. A wide table scrolls inside its own focusable region. */
+.table-wrap { overflow-x: auto; max-width: 100%; }
+table { border-collapse: collapse; width: 100%; font-size: var(--text-sm); }
+th, td { text-align: start; padding: var(--space-2) var(--space-3); vertical-align: top; border-bottom: var(--bw) solid var(--border-subtle); }
+thead th { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: var(--tracking-label); font-weight: var(--fw-semibold); color: var(--text-secondary); border-bottom-color: var(--border-control); }
+tbody th { font-weight: var(--fw-medium); }
+tbody tr:last-child > * { border-bottom: 0; }
+
+footer { margin-block-start: var(--space-16); color: var(--text-tertiary); font-size: var(--text-sm); }
+footer p { max-width: var(--measure); }
+
+/* ---- Device classes (03 section 6.1), the only responsive rules in this file ---- */
+/* phone-portrait: the base styles above. */
+/* tablet-portrait */
+@media (orientation: portrait) and (37.5rem <= width < 80rem) {
+  main { padding-inline: var(--space-8); }
+  .side { padding-inline: var(--space-8); }
+}
+/* phone-landscape: little height, nothing fixed, tighter vertical rhythm */
+@media (orientation: landscape) and (width < 80rem) and ((height <= 31.25rem) or (width < 37.5rem)) {
+  .side { padding-block: var(--space-2); }
+  section { margin-block-start: var(--space-12); }
+}
+/* tablet-landscape and desktop share the layout with a fixed sidebar */
+@media ((orientation: landscape) and (37.5rem <= width < 80rem) and (height > 31.25rem)), (width >= 80rem) {
+  .shell { display: grid; grid-template-columns: var(--size-sidebar) minmax(0, 1fr); }
+  .side { position: sticky; top: 0; align-self: start; height: 100dvh; overflow-y: auto; padding: var(--space-6) var(--space-4); }
+  .toc > summary { display: none; }
+  .side ul { display: block; }
+  .side li + li { margin-block-start: 0; }
+  main { padding: var(--space-12) var(--space-8) var(--space-16); }
+}
+/* desktop */
+@media (width >= 80rem) {
+  main { padding-inline: var(--space-16); }
+}
+
+/* Windows high contrast: state shown by borders, not by background alone */
+@media (forced-colors: active) {
+  .side li a[aria-current="location"] { border-inline-start: var(--bw-accent) solid CanvasText; }
+  .code { border: var(--bw) solid CanvasText; }
+  .callout { border: var(--bw) solid CanvasText; }
+}
+</style>
+</head>
+<body>
+<svg class="sr-only" aria-hidden="true" focusable="false">
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 10v4"/><path d="M12 17.5h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.5h.01"/></symbol>
+</svg>
+<a class="skip-link" href="#main">Skip to content</a>
+<div class="shell">
+<header class="side">
+  <div class="side-head">
+    <p class="brand">Bfs.Seed.Storage<small>Developer guide</small></p>
+    <button type="button" class="btn theme-toggle" id="theme-toggle" aria-pressed="false">Dark theme</button>
+  </div>
+  <details class="toc" open>
+    <summary>Contents</summary>
+    <nav aria-label="Sections">
+      <p class="nav-group" id="nav-begin">Begin</p>
+      <ul aria-labelledby="nav-begin">
+        <li><a href="#quick-start">Quick start</a></li>
+        <li><a href="#setup">Setup and DI</a></li>
+      </ul>
+      <p class="nav-group" id="nav-model">Model</p>
+      <ul aria-labelledby="nav-model">
+        <li><a href="#mapping">Stores and mapping</a></li>
+        <li><a href="#writes">Writes and ETags</a></li>
+        <li><a href="#uow">Units of work</a></li>
+        <li><a href="#indexes">Indexes</a></li>
+      </ul>
+      <p class="nav-group" id="nav-read">Read</p>
+      <ul aria-labelledby="nav-read">
+        <li><a href="#queries">Queries and paging</a></li>
+        <li><a href="#newest">Newest first</a></li>
+      </ul>
+      <p class="nav-group" id="nav-features">Features</p>
+      <ul aria-labelledby="nav-features">
+        <li><a href="#files">Files</a></li>
+        <li><a href="#locks">Locks</a></li>
+        <li><a href="#counters">Counters and limits</a></li>
+        <li><a href="#sequences">Sequences</a></li>
+        <li><a href="#jobs">Jobs and outbox</a></li>
+        <li><a href="#expiry">Expiry</a></li>
+        <li><a href="#migrations">Migrations</a></li>
+      </ul>
+      <p class="nav-group" id="nav-operate">Operate</p>
+      <ul aria-labelledby="nav-operate">
+        <li><a href="#health">Health</a></li>
+        <li><a href="#backups">Backups</a></li>
+        <li><a href="#testing">Testing</a></li>
+        <li><a href="#limits">Limits and errors</a></li>
+      </ul>
+    </nav>
+  </details>
+</header>
+
+<main id="main" tabindex="-1">
+<div class="col">
+<header class="intro">
+  <h1>Bfs.Seed.Storage developer guide</h1>
+  <p>Typed stores on Azure Table Storage with transactions, indexes, paging, files, locks, counters, jobs and backups. Every example uses one sample domain: users and articles of a tenant. Rule ids such as <span class="rule">Q-26</span> point to <code>docs/SPEC.md</code>.</p>
+</header>
+
+<section id="quick-start" aria-labelledby="quick-start-h">
+<h2 id="quick-start-h">Quick start</h2>
+<p>Declare a store, then inject <code>IStore&lt;T&gt;</code>. Locally the connection string <code>UseDevelopmentStorage=true</code> is enough: tables and containers are created on first use.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">public sealed record User(string Tenant, string Id, string? Email, string? Team, int Age);
+
+builder.AddSeedStorage();                         // clients and the connection SeedStorage
+builder.Services.AddSentinelStorage();
+builder.Services.AddStore&lt;User&gt;("users", s =&gt; s
+    .Partition(u =&gt; u.Tenant)
+    .Key(u =&gt; u.Id)
+    .UniqueIndex(u =&gt; u.Email, IndexScope.Global, e =&gt; e.Trim().ToLowerInvariant())
+    .Index(u =&gt; u.Age));</code></pre></div>
+<p>Then write, read and query:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">public sealed class UserService(IStore&lt;User&gt; users)
+{
+    public async Task DemoAsync(CancellationToken token)
+    {
+        var added = await users.AddAsync(new User("acme", "1", "Ann@example.com", "red", 30), token);
+        await users.ReplaceAsync(added.Value with { Age = 31 }, added.ETag, token);
+
+        var acme = users.In("acme");                                   // one tenant = one partition
+        var ann = await acme.GetAsync("1", token);                     // Stored&lt;User&gt;? (value and ETag)
+        var adults = await acme.Query().Where(u =&gt; u.Age &gt;= 18).OrderBy(u =&gt; u.Age).ToListAsync(token);
+    }
+}</code></pre></div>
+<div class="callout callout-info"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-info"/></svg>Packages</p><p>The library packages are <code>Bfs.Seed.Storage</code>, <code>Bfs.Seed.Storage.Testing</code> (in-memory account) and <code>Bfs.Seed.Storage.Ftps</code> (backup repository on an FTPS server). They target <code>net10.0</code>.</p></div>
+</section>
+
+<section id="setup" aria-labelledby="setup-h">
+<h2 id="setup-h">Setup and DI</h2>
+<p><code>AddSentinelStorage</code> registers the library; <code>AddStore</code>, <code>AddMigration</code>, <code>AddJobQueue</code>, <code>AddJobHandler</code>, <code>AddExpiryPurge</code> and <code>AddBackups</code> add to it. All services are singletons: <code>IStore&lt;T&gt;</code>, <code>IFileStore</code>, <code>IMigrationRunner</code>, <code>ILocks</code>, <code>ICounters</code>, <code>ISequences</code>, <code>IExpiredRecords</code>, <code>IJobQueue</code>, <code>IJobDispatcher</code>, <code>IFailedJobs</code>, <code>IStorageManifest</code>, <code>IBackups</code> and <code>IUnitRecovery</code>.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">builder.Services.AddSentinelStorage(o =&gt;
+{
+    o.FileGracePeriod = TimeSpan.FromHours(24);     // how long an unreferenced upload may live
+    o.LockLease = TimeSpan.FromMinutes(1);
+    o.JobMaxAttempts = 5;
+    o.JsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+});</code></pre></div>
+
+<h3>Names per environment</h3>
+<p>Several environments can share one storage account when the names carry a prefix or suffix.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">builder.Services.AddSentinelStorage(o =&gt;
+{
+    o.NamePrefix = "dev";               // devsentinelmigrations, devsentinel-files, ...
+    o.NameScope = NameScope.All;        // also the tables of the stores and the queues: devusers, devmail-jobs
+});</code></pre></div>
+<p>Your code keeps using the declared names (<code>AddStore("users", ...)</code>). Prefix and suffix may only hold lower-case letters and digits.</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Changing prefix or suffix means other tables. Existing data is not moved.</li>
+<li>Names that storage would refuse (too long, or two names that become one) are reported at the first use.</li>
+</ul></div>
+
+<h3>Manifest</h3>
+<p><code>IStorageManifest.Describe()</code> lists every table, container and queue of the app under its storage name. It needs no storage account, so a test can compare it with your infrastructure definition.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var manifest = services.GetRequiredService&lt;IStorageManifest&gt;().Describe();
+foreach (var table in manifest.Tables.Where(t =&gt; !t.OnDemand))
+    Console.WriteLine($"{table.Name}: {string.Join(", ", table.Uses.Select(u =&gt; u.Description))}");</code></pre></div>
+<p><code>OnDemand</code> marks what the declarations do not show to be needed (locks, counters, the migrations table without a registered migration). Create those if you use the feature.</p>
+
+<h3>Azure roles and tables</h3>
+<div class="table-wrap" data-label="Azure roles and what they are needed for"><table>
+<caption class="sr-only">Azure roles and what they are needed for</caption>
+<thead><tr><th scope="col">Role</th><th scope="col">Needed for</th></tr></thead>
+<tbody>
+<tr><th scope="row">Storage Table Data Contributor</th><td>records, indexes, migrations, file tracking</td></tr>
+<tr><th scope="row">Storage Blob Data Contributor</th><td>files and long values</td></tr>
+<tr><th scope="row">Storage Blob Delegator</th><td>signed read and upload links</td></tr>
+<tr><th scope="row">Storage Queue Data Contributor</th><td>sending jobs (the queue trigger needs its own assignment)</td></tr>
+</tbody></table></div>
+<p>The tables and containers must exist: those of your stores, <code>sentinelmigrations</code>, <code>sentinelfiles</code>, <code>sentinel-files</code>, <code>sentinel-overflow</code> and, if you use them, <code>sentinellocks</code>, <code>sentinelcounters</code>, <code>sentinelfailedjobs</code>, <code>sentinelbackups</code> and your job queues. All names can be changed in <code>SentinelStorageOptions</code>.</p>
+</section>
+
+<section id="mapping" aria-labelledby="mapping-h">
+<h2 id="mapping-h">Stores and mapping</h2>
+<p>A store maps one record type to a table. You declare the partition key and the row key from properties; the library encodes them so that any text works as a key.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">public sealed record Article(string Tenant, string Id, string Title, string Author, string Status, int Priority)
+{
+    public DateTime PublishedAt { get; init; }
+    public string? Body { get; init; }
+    public List&lt;string&gt;? Tags { get; init; }
+    public ImageRef? Cover { get; init; }
+    public FileRef? Attachment { get; init; }
+}
+
+services.AddStore&lt;Article&gt;("articles", s =&gt; s
+    .Partition(a =&gt; a.Tenant)
+    .Key(a =&gt; a.Id));
+
+// Keys of several parts:
+services.AddStore&lt;Invoice&gt;("invoices", s =&gt; s.Partition(i =&gt; i.Tenant).Key(i =&gt; i.Year, i =&gt; i.Number));
+var invoice = await invoices.In("acme").GetAsync(Key.Of(2026, 17));</code></pre></div>
+<p>Use <code>SinglePartition("global")</code> for a table with one partition, and <code>Kind("Article")</code> when several types share a table.</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>A key has at most 1,024 characters after encoding. Letters and digits count once, other ASCII three times, all others five times. Azurite allows only 512.</li>
+<li>A record must stay below 1 MiB without its strings, byte arrays and JSON values. Text over 32,768 characters and byte arrays over 64 KiB go to blobs (one more call each).</li>
+<li>Dates before 1601, NaN and infinity cannot be stored.</li>
+</ul></div>
+
+<h3>Raw keys for existing tables</h3>
+<p>A table that other code already fills has keys like <code>tu|{tenant}|{user}</code>. <code>RawKeys()</code> reads and writes them as they are.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">builder.Services.AddStore&lt;Membership&gt;("tenantmemberships", s =&gt; s
+    .RawKeys()
+    .PartitionFormat("user:{0}", m =&gt; m.UserId)   // PartitionKey "user:u-1"
+    .Key(m =&gt; m.TenantId));                        // RowKey "t1"
+
+builder.Services.AddStore&lt;TimelineEntry&gt;("imagelogtimeline", s =&gt; s
+    .RawKeys()
+    .PartitionFormat("tu|{0}|{1}", e =&gt; e.TenantId, e =&gt; e.UserId)
+    .KeyFormat("{0:D19}|{1:N}", e =&gt; e.ReverseTicks, e =&gt; e.Id));</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>A raw key must not contain <code>/ \ # ?</code> or control characters, must not start with <code>~</code> or a non-ASCII character, and has at most 1,024 characters. A bad key is an <code>ArgumentException</code> before anything is sent.</li>
+<li>Raw keys cannot be combined with <code>Kind</code>.</li>
+<li>Keys order by their text. Give numbers a width (<code>D19</code>) to order them by value.</li>
+<li><strong>Switching a store with data between encoded and raw keys, or changing a format, is a data migration.</strong> The store would not find the old rows.</li>
+</ul></div>
+
+<h3>Sharing a table</h3>
+<p>A store without a kind takes every row of its table for its records. <code>ConfineToPartitions()</code> restricts it to its own partitions so that other stores and other code can live in the same table.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">builder.Services
+    .AddStore&lt;User&gt;("users", s =&gt; s.SinglePartition("global").Key(u =&gt; u.Id)
+        .ConfineToPartitions())                                    // partition "global" only
+    .AddStore&lt;TenantUser&gt;("users", s =&gt; s.RawKeys()
+        .PartitionFormat("tenant:{0}", u =&gt; u.TenantId).Key(u =&gt; u.Id)
+        .ConfineToPartitions());                                   // partitions starting with "tenant:"</code></pre></div>
+<p>With raw keys, <code>ConfineToPartitions("tenant:")</code> names the prefix directly. Confinement changes no stored key, so you can add it to an existing store without a migration. <code>AddStore</code> reports stores whose partitions could overlap.</p>
+
+<h3>Column encodings, codecs and JSON</h3>
+<p>By default enums are stored by name, decimals as text and other types as JSON (SPEC M-2). Tables that other code reads can keep their own format per property.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">public sealed class MoneyCodec : IColumnCodec&lt;Money, long&gt;            // any type to a native column type
+{
+    public ColumnComparisons Comparisons =&gt; ColumnComparisons.Order;  // conditions may go to the server
+    public long Encode(Money value) =&gt; value.Cents;
+    public Money Decode(long column) =&gt; new(column);
+}
+
+builder.Services.AddStore&lt;Invitation&gt;("tenantinvitations", s =&gt; s
+    .Partition(x =&gt; x.Tenant).Key(x =&gt; x.Token)
+    .Column(x =&gt; x.Role, ColumnEncoding.EnumAsInt)                    // int column
+    .Column(x =&gt; x.Fee, ColumnEncoding.DecimalAsDouble)               // double column; must fit a double exactly
+    .Column(x =&gt; x.Budget, new MoneyCodec())
+    .Json(x =&gt; x.Settings, new JsonSerializerOptions()));             // this JSON column in PascalCase</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Reads accept both encodings; writes use the declared one. Server-side conditions only find rows in the declared encoding, so rewrite old rows (a migration that modifies every record) before you query them.</li>
+<li>Keys, partitions and file properties cannot have an encoding.</li>
+</ul></div>
+</section>
+
+<section id="writes" aria-labelledby="writes-h">
+<h2 id="writes-h">Writes and ETags</h2>
+<p>Every read returns a <code>Stored&lt;T&gt;</code> with the value and its ETag. A replace with a stale ETag fails, so two writers cannot silently overwrite each other.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var added = await users.AddAsync(new User("acme", "1", "Ann@example.com", "red", 30)); // DuplicateKeyException, UniqueConstraintException
+await users.ReplaceAsync(added.Value with { Age = 31 }, added.ETag);                  // ConcurrencyException if changed since
+await users.UpsertAsync(new User("acme", "2", null, "red", 25));
+
+var acme = users.In("acme");
+var ann = await acme.GetAsync("1");
+var many = await acme.GetManyAsync(["1", "2"]);
+await acme.DeleteAsync("2");                                                          // DeleteAsync(key, etag) checks the ETag
+var byEmail = await users.FindByUniqueAsync("Email", "ann@example.com");              // by unique index name</code></pre></div>
+<p><code>ModifyAsync</code> reads, applies your function and writes, and repeats after a conflict. Return <code>null</code> from the function to leave the record as it is.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">await acme.ModifyAsync("1", u =&gt; u with { Age = u.Age + 1 });</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>The function of <code>ModifyAsync</code> can run more than once. Keep it free of side effects.</li>
+<li>After a network error the Azure SDK repeats requests. A write that had taken effect can then be reported as <code>DuplicateKeyException</code> or <code>ConcurrencyException</code>. Read the record to find out.</li>
+<li>Writes that run at the same time on the same record, or a crash during a write with a global unique value, can keep that value taken for <code>ClaimTimeout</code> (5 minutes).</li>
+</ul></div>
+</section>
+
+<section id="uow" aria-labelledby="uow-h">
+<h2 id="uow-h">Units of work</h2>
+<p>All writes to one table and partition, of any kind, take effect together or not at all.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">await acme.BeginUnitOfWork()
+    .Add(new User("acme", "3", null, "blue", 40))
+    .Replace(ann.Value with { Team = "blue" }, ann.ETag)
+    .Delete&lt;User&gt;("1")
+    .CommitAsync();</code></pre></div>
+<p><code>Add</code>, <code>Replace</code>, <code>Upsert</code>, <code>Delete</code>, <code>Enqueue</code> and <code>EnqueueRaw</code> are the operations. A job added with <code>Enqueue</code> is sent only if the commit succeeds (see <a href="#jobs">Jobs and outbox</a>).</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>A unit has at most 100 row operations: one per record, one or two per index whose value changes, one for <code>TrackAdded</code> per record created or deleted. More throws <code>UnitOfWorkTooLargeException</code>.</li>
+<li>A global unique value cannot move between two records in one unit.</li>
+</ul></div>
+
+<h3>Large units of work</h3>
+<p>A billing run with hundreds of items needs more than one batch. Declare <code>LargeUnitsOfWork()</code> on the table: the same API then takes up to 5,000 row operations and 32 MB, all or nothing, also after a crash (SPEC U-8 to U-20).</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddStore&lt;BillingItem&gt;("billing", s =&gt; s
+    .Partition(b =&gt; b.Tenant).Key(b =&gt; b.Id)
+    .LargeUnitsOfWork());
+
+var run = billing.In(tenant).BeginUnitOfWork();
+foreach (var item in items) run.Add(item);
+await run.CommitAsync();                           // PartitionBusyException if the partition stays locked</code></pre></div>
+<p>The unit locks its partition, checks everything, stores its operations in a blob and commits with one write to a journal row. From there it is applied batch by batch. If the process dies, the next read or write of the partition completes it. Run the recovery from a timer so that a unit is completed even if nobody touches its partition:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">[Function("RecoverUnits")]
+public async Task Run([TimerTrigger("0 */5 * * * *")] TimerInfo timer, CancellationToken token)
+{
+    int completed = await recovery.RecoverAsync(token);    // IUnitRecovery
+}</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>The cost: every write carries one more row operation (a single batch holds 98), and every read of a partition one more point read.</li>
+<li>While a unit prepares, other writes to its partition wait up to <code>LargeUnitWait</code> (30 s), then throw <code>PartitionBusyException</code>. Reads go on. A unit that prepares longer than <code>LargeUnitLease</code> (1 minute) without progress is abandoned and fails the same way.</li>
+<li>Queries over all partitions and <code>AsAsyncEnumerable</code> may see a unit while it is being applied.</li>
+<li>The declaration holds for every type of the table and must be the same in every app that writes it. Deploy it to all writers before the first large unit runs. Existing tables need no migration.</li>
+</ul></div>
+</section>
+
+<section id="indexes" aria-labelledby="indexes-h">
+<h2 id="indexes-h">Indexes</h2>
+<p>Declared indexes let queries read only what they need and enforce uniqueness. An index or <code>TrackAdded</code> declared after records exist finds the old records only after <code>ReindexAsync</code> in a migration (see <a href="#migrations">Migrations</a>).</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddStore&lt;User&gt;("users", s =&gt; s
+    .Partition(u =&gt; u.Tenant).Key(u =&gt; u.Id)
+    .UniqueIndex(u =&gt; u.Email, IndexScope.Global, e =&gt; e.Trim().ToLowerInvariant())  // unique across tenants, normalized
+    .Index(u =&gt; u.Age));                                                             // sorted, for ranges and OrderBy</code></pre></div>
+
+<h3>Unique and composite</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddStore&lt;Ticket&gt;("tickets", s =&gt; s.Partition(t =&gt; t.Project).Key(t =&gt; t.Id)
+    .Index(t =&gt; new { t.Status, t.Priority })                                         // name "Status_Priority"
+    .UniqueIndex(t =&gt; new { t.Assignee, t.Due }, name: "Slot"));
+
+var open = await project.Query().Where(t =&gt; t.Status == "open" &amp;&amp; t.Priority &gt;= 2).ToListAsync();  // Index "Status_Priority"
+var taken = await project.FindByUniqueAsync("Slot", Key.Of("kim", new DateOnly(2026, 5, 1)));</code></pre></div>
+<p>The index orders by its properties one after another. Conditions use it when its first property is restricted: equality on leading properties, then a range or prefix on the next. A unique index makes the combination unique; a record with null in one of the properties is exempt.</p>
+
+<h3>Descending and order of ties</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">.Index(t =&gt; t.Due, new IndexOptions { Descending = true, KeysDescending = true })   // newest day first, then greatest key</code></pre></div>
+<p>Records with the same value come in key order, with <code>KeysDescending</code> in descending key order. An index over several properties is ascending or descending as a whole.</p>
+
+<h3>Across partitions</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">.Index(t =&gt; t.Assignee, new IndexOptions { Scope = IndexScope.Global })
+
+var mine = await tickets.QueryAllPartitions().Where(t =&gt; t.Assignee == "kim").ToListAsync();   // no AllowScan needed</code></pre></div>
+<p>Results come in the order value, partition, key. Such an index costs one or two more calls per write that changes its value. Queries within a partition do not use it.</p>
+
+<h3>Over the elements of a list</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddStore&lt;Article&gt;("articles", s =&gt; s.Partition(a =&gt; a.Tenant).Key(a =&gt; a.Id)
+    .IndexEach(a =&gt; a.Tags));                                                         // List&lt;string&gt;, string[], int[] ...
+
+var bugs = await acme.Query().Where(a =&gt; a.Tags!.Contains("bug")).ToListAsync();     // Index "Tags"</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Values of a unique index have at most 256 characters, for several properties together.</li>
+<li>A record has at most 40 distinct elements in an <code>IndexEach</code>. <code>ReindexAsync</code> fails with <code>IndexElementLimitException</code> after it has finished if records exceed that, and lists them.</li>
+<li>A process that dies mid-write can leave a global index row behind. Queries skip it; <code>ReindexAsync</code> removes it later, as well as rows of indexes that are no longer declared.</li>
+</ul></div>
+<h3>Texts regardless of case</h3>
+<p><code>IndexOptions.Normalize</code> gives a non-unique index a function for its texts. The index holds, orders and finds the normalized values while the record keeps the original (SPEC I-29 to I-32). A unique index does the same with the <code>normalize</code> argument.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">public static class Text
+{
+    public static string? Fold(string text) =&gt; text.Trim().ToLowerInvariant();     // the same result for the same text, always
+}
+
+services.AddStore&lt;User&gt;("users", s =&gt; s.Partition(u =&gt; u.Tenant).Key(u =&gt; u.Id)
+    .Index(u =&gt; u.Email, new IndexOptions { Normalize = Text.Fold })
+    .Index(u =&gt; u.Name, new IndexOptions { Name = "NameFolded", Normalize = Text.Fold }));</code></pre></div>
+<p>Also over several properties and with <code>IndexScope.Global</code>. See <a href="#queries">Queries and paging</a> for how to query it.</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>The function must give the same result for the same text on every instance and in every deployment. Declare it as a method or keep the delegate in a field; an inline lambda cannot be named in a query.</li>
+<li>Adding <code>Normalize</code> to an index with records, removing it or changing the function needs <code>ReindexAsync</code> in a migration. Until then the index misses older records.</li>
+<li>Not for <code>IndexEach</code>, and not for an index without a string property: both fail with <code>StoreConfigurationException</code>.</li>
+</ul></div>
+</section>
+
+<section id="queries" aria-labelledby="queries-h">
+<h2 id="queries-h">Queries and paging</h2>
+<p>Queries run on one partition (<code>In(key).Query()</code>) or on all (<code>QueryAllPartitions()</code>). Conditions on keys and indexes read only what they need. Anything else reads the whole partition, and a query over all partitions the whole table, which has to be allowed with <code>AllowScan()</code>.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var acme = articles.In("acme");
+var open = await acme.Query().Where(a =&gt; a.Status == "open" &amp;&amp; a.Priority &gt;= 2).OrderBy(a =&gt; a.Priority).ToListAsync();
+var plan = acme.Query().Where(a =&gt; a.Priority &gt;= 2).Explain();                         // plan.Path, plan.IndexName
+var total = await articles.QueryAllPartitions().AllowScan().CountAsync();
+var vip = await acme.Query().Where(a =&gt; a.Body!.Contains("vip")).AllowClientEvaluation().ToListAsync();</code></pre></div>
+<p>A <code>DateTime</code> in a condition is converted to UTC like a stored one, so <code>a.PublishedAt &gt; DateTime.Now</code> works as expected. <code>FirstOrDefaultAsync</code>, <code>CountAsync</code>, <code>AsAsyncEnumerable</code> and <code>OrderByDescending</code> work as on any query.</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Without <code>AllowScan()</code> a table-wide query throws <code>ScanNotAllowedException</code>.</li>
+<li>Conditions the server cannot evaluate need <code>AllowClientEvaluation()</code>. They read the whole partition. Check with <code>Explain()</code> in a test.</li>
+</ul></div>
+
+<h3>Cursors</h3>
+<p>A cursor is safe in a URL, needs no state on the server and never expires. It contains the key of the last record and, with <code>OrderBy</code>, its value, so the client can read it.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">app.MapGet("/articles", async (string? cursor, IStore&lt;Article&gt; articles, CancellationToken token) =&gt;
+{
+    try
+    {
+        var page = await articles.In("acme").Query().OrderBy(a =&gt; a.Priority).PageAsync(50, cursor, token);
+        return Results.Ok(new { items = page.Items.Select(i =&gt; i.Value), next = page.Cursor });   // next is null on the last page
+    }
+    catch (ArgumentException)
+    {
+        return Results.BadRequest("Invalid cursor.");
+    }
+});</code></pre></div>
+
+<h3>Pages by number</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var page = await acme.Query().Where(a =&gt; a.Status == "open").PageAtAsync(pageNumber: 3, pageSize: 25);
+// page.Items, page.TotalCount, page.PageCount</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Prefer cursors. Table Storage cannot skip: page 3 reads past the matches of pages 1 and 2, and the total reads past all matches.</li>
+<li><code>maxSkip</code> (default 10,000) limits how far back a page may lie; <code>withTotal: false</code> stops after the page.</li>
+<li>Page numbers shift when records come and go between calls. A record deleted while the page is read can be missing from <code>Items</code> yet counted in <code>TotalCount</code>.</li>
+</ul></div>
+
+<h3>All partitions of a tenant</h3>
+<p>When the partition key starts with the tenant, a condition on it reads only that tenant's partitions (<code>Explain().Path</code> is <code>PartitionRange</code>) and needs no <code>AllowScan()</code>. <code>Contains</code> on a list of tenants does the same. <code>StartsWith</code> and ranges on the first part read a range of partitions and still need <code>AllowScan()</code>.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var count = await events.QueryAllPartitions().Where(e =&gt; e.TenantId == tenant).CountAsync();
+var some = await events.QueryAllPartitions().Where(e =&gt; tenants.Contains(e.TenantId)).ToListAsync();</code></pre></div>
+
+<h3>Deleting by query</h3>
+<p><code>DeleteAllAsync</code> deletes what a query matches as <code>DeleteAsync</code> would, with index rows, unique values, overflow blobs, newest-first rows and files, in batches per partition.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var result = await events.QueryAllPartitions().Where(e =&gt; e.TenantId == tenant).DeleteAllAsync(
+    new DeleteAllOptions { MaxRecords = 10_000, Cursor = saved, Progress = progress }, token);
+// result.Deleted; result.Cursor is null when nothing more matches, otherwise pass it to the next call</code></pre></div>
+<p>After a crash or cancellation call it again, with the last reported cursor or without one. It deletes the rest and counts only what it deleted itself. A record that changed meanwhile is deleted only if it still matches. In a table with large units of work its batches hold at most 98 operations, so that a batch commits in one call (SPEC Q-25).</p>
+
+<h3>Texts regardless of case</h3>
+<p>A query goes through a normalizing index when it applies <strong>the same function</strong> to the property, like an expression index in SQL (<code>lower(email) = lower($1)</code>). The library normalizes only the stored side, so normalize the value you compare with too (SPEC Q-32 to Q-35).</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var byMail = await acme.Query().Where(u =&gt; Text.Fold(u.Email!) == Text.Fold(input)).ToListAsync();   // "Ann@X.de" finds "ann@x.de "
+var typed = await acme.Query().Where(u =&gt; Text.Fold(u.Name!)!.StartsWith(Text.Fold(prefix)!)).PageAsync(20);
+var sorted = await acme.Query().OrderBy(u =&gt; Text.Fold(u.Name!)).PageAsync(50, cursor);              // anna, Anna, ANNA, bob</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li><code>u.Email == value</code> stays an exact, case-sensitive comparison and does not use such an index.</li>
+<li>The order is ordinal on the normalized texts, not linguistic.</li>
+<li>The two never mix. <code>OrderBy(u =&gt; u.Name)</code> never takes an index that normalizes <code>Name</code>, and a condition on the normalized value uses no index without that function. Check with <code>Explain()</code> in a test. A cursor of a query on <code>u.Email</code> does not fit a query on <code>Text.Fold(u.Email)</code> (<code>ArgumentException</code>).</li>
+</ul></div>
+
+<h3>Projection with Select</h3>
+<p><code>Select</code> transfers only the columns of the properties the selector reads and does not fetch long values from blobs. Use it for lists of records with large texts (SPEC Q-26 to Q-28).</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var titles = await acme.Query().Where(a =&gt; a.Status == "open")
+    .Select(a =&gt; new { a.Id, a.Title, a.Priority })                   // call it last
+    .PageAsync(50, cursor);
+// titles.Items[0].Value.Title, titles.Items[0].ETag</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>The selector may only read stored properties. The result is a class (an anonymous type, a record of yours, a string); the record itself is not constructed.</li>
+<li>Matches, order and cursors are those of the query without <code>Select</code>, so a cursor works for both. Count and delete on the query itself.</li>
+<li>A type whose constructor rejects missing values gets all columns of its constructor parameters, so <code>Select</code> saves less there.</li>
+</ul></div>
+
+<h3>A budget for searches</h3>
+<p>A client-evaluated condition can make one call read a whole partition for a handful of matches. <code>MaxScanned(n)</code> stops a call after <code>n</code> records, matching or not (SPEC Q-29 to Q-31).</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var page = await acme.Query().NewestFirst()
+    .Where(a =&gt; a.Body!.Contains(term)).AllowClientEvaluation()
+    .MaxScanned(2000)                                                 // examine at most 2,000 records per call
+    .Select(a =&gt; new { a.Id, a.Title, a.PublishedAt })
+    .PageAsync(20, cursor);
+// page.ScanBudgetEnded: the budget ran out first; page.Items may hold fewer than 20, even none
+// page.Cursor continues behind the last record examined; null is the end</code></pre></div>
+<p>A client can show "searched so far, load more". Following the cursors returns every match once, however the budget changes between calls.</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li><code>ToListAsync</code>, <code>FirstOrDefaultAsync</code>, <code>AsAsyncEnumerable</code>, <code>CountAsync</code> and <code>PageAtAsync</code> cannot return a cursor. They throw <code>ScanBudgetExceededException</code> instead of returning an incomplete result, so the budget works as a guard for them.</li>
+<li><code>DeleteAllAsync</code> stops with a cursor.</li>
+<li><code>n</code> below 1 is an <code>ArgumentOutOfRangeException</code>. Rows that the server filters out do not count.</li>
+</ul></div>
+</section>
+
+<section id="newest" aria-labelledby="newest-h">
+<h2 id="newest-h">Newest first</h2>
+<p><code>TrackAdded</code> keeps a row per record in order of creation, so you can list the latest records without an index and page through them.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddStore&lt;Article&gt;("articles", s =&gt; s
+    .Partition(a =&gt; a.Tenant).Key(a =&gt; a.Id)
+    .TrackAdded(acrossPartitions: true));                             // true: also LatestAsync on the whole store
+
+var latest = await articles.In("acme").LatestAsync(20);               // one tenant
+var all = await articles.LatestAsync(50, cursor);                     // all tenants
+var queryPage = await acme.Query().NewestFirst().PageAsync(20);       // any query, newest first
+// latest.Items[0].AddedAt</code></pre></div>
+<p>For imported records, take the time from a property instead of the clock:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">.TrackAddedAt(a =&gt; a.PublishedAt, acrossPartitions: true)</code></pre></div>
+<p><code>AddedAt</code> is then that time, equal times come in key order, a record moves when the property changes, and records without a time come last (SPEC N-11 to N-14).</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Declared after records exist, it finds them only after <code>ReindexAsync</code>.</li>
+<li>It costs one row operation per record created or deleted in a unit of work.</li>
+</ul></div>
+</section>
+
+<section id="files" aria-labelledby="files-h">
+<h2 id="files-h">Files</h2>
+<p><code>IFileStore</code> keeps files in Blob Storage and tracks them. A file reference stored in a record property belongs to that record: it is deleted with the record.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var cover = await files.UploadImageAsync(stream, new FileUploadOptions("cover.png", MaxBytes: 10_000_000)); // width, height, real content type
+await acme.ModifyAsync("a1", a =&gt; a with { Cover = cover });         // the file now belongs to the record
+await acme.DeleteAsync("a1");                                        // and is deleted with it
+
+await using var content = await files.OpenReadAsync(cover);
+Uri link = await files.GetReadUrlAsync(cover, TimeSpan.FromMinutes(10), asDownload: true);</code></pre></div>
+<p><code>UploadAsync</code>, <code>UploadTextAsync</code> and <code>UploadVideoAsync</code> work alike. A browser can upload directly:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var ticket = await files.CreateUploadAsync("video/mp4", TimeSpan.FromHours(1));   // client: PUT ticket.Url with ticket.Headers
+var video = await files.AsVideoAsync(await files.CompleteUploadAsync(ticket.UploadId));</code></pre></div>
+<h3>Cleanup</h3>
+<p>Uploads that never reach a record, and what crashes leave behind, are removed by <code>CleanupAsync</code>. Call it from a timer.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">[Function("CleanupFiles")]
+public Task Run([TimerTrigger("0 0 3 * * *")] TimerInfo timer, CancellationToken token) =&gt; files.CleanupAsync(token);</code></pre></div>
+<h3>Folders, containers and adoption</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddSentinelStorage(o =&gt; o.FileContainers = ["videos"]);   // FilesContainer stays the default
+
+var image = await files.UploadImageAsync(stream, new FileUploadOptions("a.png") { Folder = $"tenant/{tenant}/images", Container = "videos" });
+// image.Name == "tenant/{tenant}/images/{random}", image.Container == "videos"
+
+var adopted = await files.AdoptAsync("tenant/t1/images/old.jpg", "image/jpeg", new FileAdoptOptions("old.jpg"));
+await acme.ModifyAsync("a1", a =&gt; a with { Attachment = adopted });   // attached like an upload
+bool there = await files.ExistsAsync(adopted);</code></pre></div>
+<p><code>AdoptAsync</code> hands a blob that already exists over to the library. Until a record has it, the cleanup only forgets it and never deletes it. Once a record had it, it is deleted with the record, unless <code>DeleteWithRecord = false</code>.</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Register every store with file properties in the app that runs the cleanup. It keeps files of types it does not know.</li>
+<li>A container must be declared in <code>FileContainers</code>. References from before (without <code>Container</code>) keep pointing to <code>FilesContainer</code>.</li>
+<li>If a commit takes longer than <code>FileGracePeriod</code>, the cleanup can delete a file just before its record takes effect.</li>
+<li>Uploads through the app hold up to 390 GiB, direct uploads 5,000 MiB.</li>
+</ul></div>
+<h3>Listing files</h3>
+<p><code>ListAsync</code> returns the files of a container in name order, page by page. With a prefix it lists a folder (SPEC F-26 to F-29). It reads the container, not the library's tracking, so it also shows blobs the library never wrote and does not tell whether a record has a file.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var folder = new FileListOptions { Prefix = $"tenant/{tenant}/images/" };   // Container is optional too
+
+FilePage page = await files.ListAsync(100, cursor, folder);        // size 1 to 1,000; page.Cursor is null at the end
+foreach (FileEntry entry in page.Items)                            // Name, Container, Size, ContentType, LastModified
+    Console.WriteLine($"{entry.Name} {entry.Size}");</code></pre></div>
+<p>To go through everything, <code>ListAllAsync</code> streams the pages. Read a file from the listing with <code>ToFileRef()</code>, or adopt it to give it to a record:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">await foreach (FileEntry entry in files.ListAllAsync(folder, token))
+{
+    await using var content = await files.OpenReadAsync(entry.ToFileRef());     // read it, or hand out a link
+}
+
+var old = await files.ListAsync(1, options: new FileListOptions { Prefix = "tenant/t1/images/old" });
+if (old.Items.Count == 1)
+{
+    var e = old.Items[0];
+    FileRef adopted = await files.AdoptAsync(e.Name, e.ContentType, new FileAdoptOptions(e.Name) { Container = e.Container });
+    await acme.ModifyAsync("a1", a =&gt; a with { Attachment = adopted });         // now a record owns it
+}</code></pre></div>
+<p>With <code>OnlyTracked</code> the listing leaves out what the library does not track (SPEC F-30 to F-32): blobs that other code wrote and nobody adopted, adopted blobs the cleanup gave back, and files that are being deleted. Listed are the files of records, files not yet attached to a record, direct uploads once their content is there, and adopted blobs. The entries are the same as without it.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var own = new FileListOptions { Prefix = $"tenant/{tenant}/", OnlyTracked = true };
+
+long total = 0;
+await foreach (FileEntry entry in files.ListAllAsync(own, token))   // only files the library tracks
+    total += entry.Size;
+
+FilePage first = await files.ListAsync(50, null, own);              // pages and cursors work as before</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Compare a prefix character by character: end a folder with <code>/</code>, because <code>tenant/4</code> also matches <code>tenant/42/</code>.</li>
+<li><code>ToFileRef()</code> makes a reference for reading. It has no SHA-256 and does not make a record the owner. To attach a blob the library does not track, <code>AdoptAsync</code> it first.</li>
+<li>A <code>size</code> outside 1 to 1,000, an undeclared container, a prefix that is no part of a blob name, or a cursor from another listing is an <code>ArgumentException</code>.</li>
+<li>The listing needs no role beyond Storage Blob Data Contributor.</li>
+<li><code>OnlyTracked</code> still reads every blob under the prefix, and the tracking rows of each page in one query. It costs about twice the requests, and a page takes longer where few blobs are tracked. Keep the prefix narrow in a container that mostly holds blobs of other code.</li>
+<li><code>OnlyTracked</code> does not tell whether a record has the file: a file that no record has taken yet is listed too.</li>
+<li>A cursor continues only a listing with the same <code>OnlyTracked</code>. With the other value it is an <code>ArgumentException</code>.</li>
+</ul></div>
+</section>
+
+<section id="locks" aria-labelledby="locks-h">
+<h2 id="locks-h">Locks</h2>
+<p><code>ILocks</code> gives you a named lock across instances, for example so that a nightly job runs once even when several instances fire the timer.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">public sealed class Nightly(ILocks locks)
+{
+    [Function("Nightly")]
+    public async Task Run([TimerTrigger("0 0 2 * * *")] TimerInfo timer, CancellationToken token)
+    {
+        // Returns false without running the work if another instance holds the lock.
+        await locks.RunExclusiveAsync("nightly-report", async (handle, lost) =&gt;
+        {
+            await BuildReportAsync(handle.FencingToken, lost);   // lost: cancelled when the lock is lost or token is
+        }, cancellationToken: token);
+    }
+}</code></pre></div>
+<p>Lower-level calls:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">await using var handle = await locks.AcquireAsync("tenant/acme/import", wait: TimeSpan.FromSeconds(10));  // LockUnavailableException
+var maybe = await locks.TryAcquireAsync("tenant/acme/import");                                           // null if held
+
+// Once per storage account, e.g. a backfill at startup. A failed run is not marked done and runs again next time.
+await locks.RunOnceAsync("2026-12-18-backfill-v1", token =&gt; BackfillAsync(token));</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>A lock is a row held for <code>LockLease</code> (1 minute) and renewed by an open handle every third of the lease. A crashed holder blocks the name for at most one lease.</li>
+<li>Watch <code>handle.Lost</code> (or the token of <code>RunExclusiveAsync</code>) in long work. Store <code>FencingToken</code> with your writes and reject smaller ones, so a holder that was paused past its lease cannot overwrite the next.</li>
+<li>Locks are not reentrant, also not within one instance. Names have 1 to 400 characters. <code>RunOnceAsync</code> ids are separate from lock names.</li>
+<li>Locks rely on instance clocks agreeing within a small part of the lease.</li>
+</ul></div>
+</section>
+
+<section id="counters" aria-labelledby="counters-h">
+<h2 id="counters-h">Counters and limits</h2>
+<p><code>ICounters</code> counts per key and time window, safely across instances. Use it for quotas and rate limits.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">// Per user and hour, per tenant and day: all or nothing.
+var result = await counters.TryAddAllAsync(
+[
+    new CounterLimit(new CounterKey("articles", $"{tenant}/{user}", CounterWindow.Hour), 20),
+    new CounterLimit(new CounterKey("articles", tenant, CounterWindow.Day), 500),
+], amount: 1, operationId: requestId);
+if (!result.Accepted)
+    return TooManyRequests(retryAt: result.RetryAt);
+
+await counters.AddAsync(new CounterKey("storage-bytes", tenant), bytes);                 // Total: one counter for all time
+await counters.AddAsync(new CounterKey("articles", tenant, CounterWindow.Day), -1, at: reservedAt); // give back in its window
+var history = await counters.GetHistoryAsync(new CounterKey("articles", tenant, CounterWindow.Day), from, to);
+await counters.PurgeAsync("articles", DateTimeOffset.UtcNow.AddDays(-90));              // nightly, from a timer</code></pre></div>
+<p><code>TryAddAsync(key, amount, limit)</code> checks a single limit and <code>GetAsync(key)</code> reads the current value.</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Windows are in UTC. Weeks start on Monday; months and years follow the calendar. Values never go below zero.</li>
+<li>Pass an <code>operationId</code> when a call may be repeated (a retried HTTP request, a redelivered job). Without one, an error other than a conflict leaves open whether the add happened.</li>
+<li><code>TryAddAllAsync</code> is not atomic across counters: others can see the first counters raised until a refusal gives the amount back.</li>
+<li>More than about 20 parallel writers on one counter and window can throw <code>CounterBusyException</code>.</li>
+</ul></div>
+</section>
+
+<section id="sequences" aria-labelledby="sequences-h">
+<h2 id="sequences-h">Sequences</h2>
+<p><code>ISequences</code> hands out increasing numbers per name, never one twice, also across instances (SPEC S). They live in <code>sentinelcounters</code>.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var id = $"cust-{await sequences.NextAsync("customers"):000}";                      // cust-001, cust-002, ...
+var number = await sequences.NextAsync($"articles-{year}", operationId: requestId);   // per year; safe to repeat
+var block = await sequences.ReserveAsync("invoices", 50);                           // block.First .. block.Last
+await sequences.EnsureAtLeastAsync("customers", highestImportedNumber);             // after an import: atomic, never lowers
+await sequences.PurgeOperationIdsAsync("customers", DateTimeOffset.UtcNow.AddDays(-30)); // nightly, if you use ids</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Values have no gaps as long as calls succeed. A call whose answer is lost may have used its values.</li>
+<li>Pass an <code>operationId</code> and repeat the call after an error: it then returns the same values.</li>
+<li><code>EnsureAtLeastAsync</code> replaces read-then-add seeding with counters, which can overshoot when two instances seed at once.</li>
+</ul></div>
+</section>
+
+<section id="jobs" aria-labelledby="jobs-h">
+<h2 id="jobs-h">Jobs and outbox</h2>
+<p>A job is a typed message on a storage queue with retries, give-up handling and a list of failed jobs. Declare the queue and the job kinds, write a handler, and serve the queue from one trigger.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">public sealed record ResizeImage(string Tenant, string ArticleId);
+
+public sealed class ResizeHandler(IStore&lt;Article&gt; articles) : IJobHandler&lt;ResizeImage&gt;
+{
+    public async Task HandleAsync(ResizeImage job, JobContext context, CancellationToken token)
+    {
+        // Delivery is at least once: make it repeatable, e.g. by checking a status first.
+    }
+
+    public Task GiveUpAsync(ResizeImage job, JobContext context, Exception exception, CancellationToken token) =&gt;
+        articles.In(job.Tenant).ModifyAsync(job.ArticleId, a =&gt; a with { Status = "failed" }, token);
+}
+
+builder.Services
+    .AddJobQueue("images", q =&gt; q.Job&lt;ResizeImage&gt;("resize-image"))      // the kind stays the same across renames
+    .AddJobHandler&lt;ResizeImage, ResizeHandler&gt;();
+
+// One trigger per queue serves every kind of that queue.
+public sealed class ImageQueue(IJobDispatcher dispatcher)
+{
+    [Function("ImageQueue")]
+    public Task Run([QueueTrigger("images", Connection = SeedStorageOptions.ConnectionName)] QueueMessage message, CancellationToken token) =&gt;
+        dispatcher.DispatchAsync(message, token);
+}</code></pre></div>
+<p>Send with <code>IJobQueue.EnqueueAsync</code>:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">string jobId = await jobs.EnqueueAsync(new ResizeImage("acme", "a1"),
+    new JobOptions { Delay = TimeSpan.FromMinutes(1), TimeToLive = TimeSpan.FromHours(6), JobId = "resize-a1" });</code></pre></div>
+
+<h3>Outbox: send with a write</h3>
+<p>Together with a write in a unit of work, the job is sent only if the commit succeeds, and not lost if the process dies right after.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">await articles.In(tenant).BeginUnitOfWork()
+    .Add(article)
+    .Enqueue(new ResizeImage(tenant, article.Id))
+    .CommitAsync();</code></pre></div>
+<p>The job becomes an outbox row in the batch (it counts toward the 100 operations). Before the batch the library sends a check message that arrives after <code>OutboxCheckDelay</code> (5 minutes). After the commit it sends the job and deletes the row. If the process dies in between, the check message sends the job. Queries and <code>ReindexAsync</code> never see outbox rows.</p>
+
+<h3>Retries and failed jobs</h3>
+<p>The dispatcher, not host.json, decides about retries. When a handler throws, it sends the job again with the next delay of <code>JobRetryDelays</code> (30 s, 2 min, 10 min, 30 min). After <code>JobMaxAttempts</code> (5) attempts, or at once for <code>PermanentJobException</code>, it calls <code>GiveUpAsync</code> and records the job in <code>IFailedJobs</code>.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var page = await failedJobs.ListAsync(50);
+foreach (var job in page.Items)
+    Console.WriteLine($"{job.Kind} {job.Reason} after {job.Attempts} attempts: {job.Message}");
+await failedJobs.RetryAsync(page.Items[0].Id);                // starts afresh: attempt 1, same job id, no time to live
+await failedJobs.PurgeAsync(DateTimeOffset.UtcNow.AddDays(-30));</code></pre></div>
+<p>Set <code>maxDequeueCount</code> in host.json at least as high as <code>JobMaxAttempts</code>, so that a crash during handling counts as an attempt:</p>
+<div class="code"><div class="code-bar"><span class="lang">JSON</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-json">{
+  "version": "2.0",
+  "extensions": { "queues": { "maxDequeueCount": 5, "visibilityTimeout": "00:00:30" } }
+}</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Delivery is at least once. Handlers see repeated job ids after crashes and lost answers.</li>
+<li>A job has at most 30,000 characters (40,000 bytes) as JSON. Keep larger data in a record or file. Delays are at most 7 days and rounded up to whole seconds.</li>
+<li><code>DispatchAsync</code> throws only when it could not record the outcome, or on cancellation. The queue then delivers the message again.</li>
+<li>Messages that are not jobs of this library, cannot be deserialized, or have no handler in this app are recorded as failed (<code>Unreadable</code>, <code>UnknownKind</code>). You can retry <code>UnknownKind</code> entries after a deployment that knows the kind.</li>
+<li><code>OutboxCheckDelay</code> must be positive and at most 7 days, otherwise <code>Enqueue</code> throws <code>InvalidOperationException</code>. A unit with many large jobs can exceed the 4 MiB of a batch.</li>
+</ul></div>
+
+<h3>Legacy messages without the envelope</h3>
+<p>Producers that do not use the library yet can keep sending their own text. A handler of a declared type runs it after the envelope failed.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">.AddJobQueue("images", q =&gt; q
+    .Job&lt;ResizeImage&gt;("resize-image")
+    .AcceptLegacy(text =&gt; JsonSerializer.Deserialize&lt;ResizeImage&gt;(text), job =&gt; job.ArticleId))   // null: not this type</code></pre></div>
+<p>Parsers are tried in order of declaration, on the text and on its Base64 decoding. The other way round, <code>IJobQueue.SendRawAsync(queue, text)</code> and <code>IUnitOfWork.EnqueueRaw(queue, text)</code> send a text as it is. The outbox guarantees hold for <code>EnqueueRaw</code>. For a queue the app does not declare, set <code>OutboxCheckQueue</code> to a queue its dispatcher serves.</p>
+</section>
+
+<section id="expiry" aria-labelledby="expiry-h">
+<h2 id="expiry-h">Expiry</h2>
+<p>A store can declare when its records expire. From that moment a record is gone for every read, query and count, and writes treat it as absent: its key and unique values are free again.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddStore&lt;RefreshToken&gt;("tokens", s =&gt; s.Partition(t =&gt; t.Hash).Key(t =&gt; t.Slot).ExpiresAt(t =&gt; t.ExpiresAtUtc));
+services.AddStore&lt;CacheEntry&gt;("cache", s =&gt; s.Partition(c =&gt; c.Area).Key(c =&gt; c.Key).ExpireAfter(TimeSpan.FromHours(1)));</code></pre></div>
+<p>Expired records are removed physically by a purge, with their index rows, claims, long values and files. Register the hosted service, or call it yourself from a timer:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddExpiryPurge(TimeSpan.FromHours(6));     // hosted service; first run one interval after start
+
+public Task Run([TimerTrigger("0 30 3 * * *")] TimerInfo timer, CancellationToken token) =&gt; expired.PurgeAsync(token); // IExpiredRecords
+await expired.PurgeAsync&lt;RefreshToken&gt;(token);      // one type only</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li><code>ExpireAfter</code> without <code>from</code> counts from the last write.</li>
+<li>Each instance decides by its own clock.</li>
+<li>Records written before the declaration expire by their properties. <code>ReindexAsync</code> lets the purge find them (SPEC E).</li>
+<li>A failed purge of the hosted service is logged and tried again at the next interval. A second <code>AddExpiryPurge</code> call replaces the interval (SPEC E-8).</li>
+</ul></div>
+</section>
+
+<section id="migrations" aria-labelledby="migrations-h">
+<h2 id="migrations-h">Migrations</h2>
+<p>A migration runs once per storage account, one instance at a time. Use it to reindex, backfill or rewrite records.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">public sealed class UserIndexes : IMigration
+{
+    public string Id =&gt; "2026-12-17-user-indexes";
+
+    public Task UpAsync(IMigrationContext context, CancellationToken token) =&gt; context.ReindexAsync&lt;User&gt;(token);
+}
+
+builder.Services.AddMigration&lt;UserIndexes&gt;().AddMigrationsOnStartup();      // or call IMigrationRunner.RunAsync yourself</code></pre></div>
+<p>A long migration saves a checkpoint and reads it on restart:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">await context.SaveCheckpointAsync(lastKey, token);</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li><strong>An index or <code>TrackAdded</code> declared after records exist finds the old records only after <code>ReindexAsync</code>.</strong> Until then queries over the index leave them out and a unique index does not protect their values.</li>
+<li>After a failure a migration runs again, so it must tolerate that.</li>
+<li>A migration that works longer than <code>MigrationLease</code> (10 minutes) without a checkpoint can lose its lock. An instance that finds the lock held waits up to <code>MigrationWait</code> (zero: do not wait). <code>MigrationLockedException</code> means another instance holds the lock; <code>MigrationFailedException</code> means a migration threw.</li>
+</ul></div>
+</section>
+
+<section id="health" aria-labelledby="health-h">
+<h2 id="health-h">Health</h2>
+<p><code>IStorageHealth.CheckAsync</code> asks every table, container and queue the registration needs whether it exists and whether the app may use it. A missing table shows here by name instead of as a 404 in the first request that needs it (SPEC section H).</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var report = await health.CheckAsync(token);               // IStorageHealth
+if (!report.IsHealthy)
+    logger.LogError("Storage: {Description}", report.Description);   // "2 of 9 storage resources failed: table orders Missing; queue mail Forbidden"
+
+foreach (var failure in report.Failures)
+    Console.WriteLine($"{failure.Kind} {failure.Name}: {failure.Status} ({failure.Error})");</code></pre></div>
+<p>Per resource the status is <code>Healthy</code>, <code>Missing</code> (404: not created yet, or a wrong <code>NamePrefix</code>), <code>Forbidden</code> (401 or 403: a role assignment is missing), <code>TimedOut</code>, <code>Failed</code> or <code>NotChecked</code> (an older backend; counts as healthy). A check creates nothing and touches no data, also locally.</p>
+<h3>Options</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddSentinelStorage(o =&gt;
+{
+    o.HealthTimeout = TimeSpan.FromSeconds(5);                                  // for all resources together (default)
+    o.HealthChecksWrites = false;                                               // read only; default true
+    o.HealthOnDemand = [StoragePurpose.Locks, StoragePurpose.Counters];         // check what the declarations do not show
+});</code></pre></div>
+<h3>ASP.NET Core adapter</h3>
+<p>The package has no reference to ASP.NET Core health checks. The adapter is a few lines in the app:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">public sealed class StorageHealthCheck(IStorageHealth storage) : IHealthCheck
+{
+    public async Task&lt;HealthCheckResult&gt; CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
+    {
+        var report = await storage.CheckAsync(cancellationToken);
+        var data = report.Resources.ToDictionary(r =&gt; $"{r.Kind} {r.Name}", r =&gt; (object)r.Status.ToString());
+        return report.IsHealthy
+            ? HealthCheckResult.Healthy(report.Description, data)
+            : new HealthCheckResult(context.Registration.FailureStatus, report.Description, data: data);
+    }
+}
+
+builder.Services.AddHealthChecks().AddCheck&lt;StorageHealthCheck&gt;("storage", tags: ["dependency"]);
+app.MapHealthChecks("/health/dependencies", new() { Predicate = c =&gt; c.Tags.Contains("dependency") }).RequireAuthorization();</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li><code>Error</code> can name the storage account. Log it, but do not return it from a public endpoint. <code>Description</code> and <code>Status</code> are safe to show.</li>
+<li>Use it for an endpoint that monitoring calls, not for the liveness probe: if the platform restarts the app because storage does not answer, the restart repairs nothing and all instances go down together.</li>
+<li>With <code>HealthChecksWrites</code> the check deletes a row and a blob that do not exist. The service counts these as failed requests (404) in its metrics. Queues are only read, which Storage Queue Data Contributor covers.</li>
+<li>Resources are checked eight at a time, within <code>HealthTimeout</code>; what has not answered by then is <code>TimedOut</code>. Callers at the same time share one check and nothing is cached, so decide how often it runs.</li>
+<li>Locks, counters and the migrations table without a registered migration are not checked unless named in <code>HealthOnDemand</code>. <code>CheckAsync</code> throws only for a cancelled token (<code>OperationCanceledException</code>) and an invalid configuration (<code>StoreConfigurationException</code>).</li>
+</ul></div>
+</section>
+
+<section id="backups" aria-labelledby="backups-h">
+<h2 id="backups-h">Backups</h2>
+<p><code>IBackups</code> backs up everything the library stores (tables of all stores, long texts, files, migration history, counters, locks) into a repository and restores a snapshot into empty storage. Every snapshot is a full restore point; only what changed since the last one is written. Reasons and rules are in <code>docs/BACKUP-DESIGN.md</code> (section 17 says what is built, section 18 how names and newer shapes are handled).</p>
+
+<h3>Set up a repository</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddSentinelStorage();
+services.AddStore&lt;Article&gt;("articles", s =&gt; s.Partition(a =&gt; a.Tenant).Key(a =&gt; a.Id));
+
+// Where backups go: another provider. Host, login and password come from secrets.
+services.AddFtpsBackupRepository(o =&gt;                 // package Bfs.Seed.Storage.Ftps, explicit FTPS
+{
+    o.Host = configuration["FTP_HOST"]!;              // as in the certificate
+    o.User = configuration["FTP_USER"]!;
+    o.Password = configuration["FTP_PASS"]!;
+    o.BasePath = "backups/customer";                  // one folder per source
+});
+
+services.AddBackups(o =&gt;                              // last: after AddSentinelStorage and the backends
+{
+    o.SourceId = "articles-prod";                     // binds the repository to this storage
+    o.Retention = new BackupRetention(KeepLast: 14, MaxAge: TimeSpan.FromDays(30));
+});</code></pre></div>
+<div class="table-wrap" data-label="Backup repository registrations"><table>
+<caption class="sr-only">Backup repository registrations</caption>
+<thead><tr><th scope="col">Repository</th><th scope="col">Registration</th></tr></thead>
+<tbody>
+<tr><th scope="row">Azure Blob (other account)</th><td><code>services.AddAzureBlobBackupRepository(new Uri("https://other.blob.core.windows.net/backups"))</code></td></tr>
+<tr><th scope="row">FTPS server</th><td><code>services.AddFtpsBackupRepository(o =&gt; ...)</code> (package <code>Bfs.Seed.Storage.Ftps</code>)</td></tr>
+<tr><th scope="row">Local folder</th><td><code>services.AddLocalBackupRepository(@"D:\backups")</code> for drills and development</td></tr>
+<tr><th scope="row">Your own</th><td><code>AddBackupRepository</code> (<code>IBackupRepository</code>) or <code>AddFileSystemBackupRepository</code> (<code>IBackupFileSystem</code>)</td></tr>
+</tbody></table></div>
+<p>A repository only needs to create, read, list and delete files. Run <code>BackupRepositoryConformanceTests</code> against your own implementation.</p>
+
+<h3>Run, list, prune and verify</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var result = await backups.RunAsync(new BackupRunOptions { TimeBudget = TimeSpan.FromMinutes(8), Label = "nightly" });
+// result.Status: Succeeded, SucceededWithWarnings, Incomplete (call again), Busy, Skipped (a migration runs)
+// result.Snapshot?.Consistency: Consistent or Fuzzy; result.Warnings tells why
+
+IReadOnlyList&lt;SnapshotInfo&gt; snapshots = await backups.ListAsync();                   // newest first
+var verify = await backups.VerifyAsync(snapshots[0].Id, VerifyDepth.Content);        // reads every object; verify.IsRestorable
+var plan = await backups.PruneAsync();                                               // dry run is the default
+await backups.PruneAsync(new PruneOptions(DryRun: false));</code></pre></div>
+<h3>Restore</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var restored = await backups.RestoreAsync(snapshots[0].Id);       // into empty storage only
+// RestoreOptions: FencingTokenJump (1,000,000), SequenceJump (0), AllowNewerData</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>A restore writes into empty storage only (<code>RestoreTargetNotEmptyException</code>). After a crash call it again with the same snapshot: it goes on where it was. A <code>RestoreVerificationException</code> names what differs from the snapshot or which store cannot be made sound: remove the cause, then call again. <code>RestoreInProgressException</code> means a restore of another snapshot is unfinished: call <code>RestoreAsync</code> with that snapshot first. It compares every row and blob with the snapshot, then completes large units of work and lets the library repair and check indexes. A warning <code>RestoreInterrupted</code> in the result says that an earlier attempt died while it repaired: the data is sound, but the count of repaired rows may be too low. Locks come back free.</li>
+<li><strong>Jobs that were committed but not sent when the snapshot was taken are dropped, not sent</strong> (<code>RestoreResult.OutboxRowsDropped</code>), also those of a large unit of work that the restore completes. Queues are not backed up.</li>
+<li>After a restore a sequence goes on beyond every number a restored record uses. Numbers handed out after the snapshot are handed out again unless you restore with <code>RestoreOptions.SequenceJump</code>.</li>
+<li>Run a restore drill regularly.</li>
+</ul></div>
+
+<h3>Consistency and the write stop</h3>
+<p>The tables are read in passes until two passes in a row are equal; then the snapshot is the state of one instant (<code>Consistent</code>). If two passes differ, the run stops the app's writes for a short time and tries again.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddBackups(o =&gt;
+{
+    o.SourceId = "articles-prod";
+    o.Quiesce.Mode = BackupQuiesceMode.WhenNeeded;       // default; Always, or Off
+    o.Quiesce.MaxDuration = TimeSpan.FromMinutes(5);
+});</code></pre></div>
+<p>With <code>WhenNeeded</code> (default) a quiet night sees no stop. Writes wait, they do not fail; reads, locks and counters go on. If the capture still does not converge, the snapshot is written anyway and marked <code>Fuzzy</code>, with a warning. A snapshot is <code>Consistent</code> only by two equal passes, never by the stop alone.</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Uploads by signed link cannot be stopped.</li>
+<li>The stop ends after <code>MaxDuration</code> whatever happened to the run.</li>
+</ul></div>
+
+<h3>Retention</h3>
+<p><code>KeepLast</code> (default 14) keeps the N newest snapshots. <code>MaxAge</code> removes every snapshot older than that. The newest snapshot and the newest consistent one are kept beyond <code>MaxAge</code>, with a <code>RetentionExceeded</code> warning, unless <code>KeepNewestBeyondMaxAge</code> is false. Then <code>MaxAge</code> is absolute and a prune can remove the last snapshot.</p>
+
+<h3>What you must do</h3>
+<ul>
+<li>Create the table <code>BackupOptions.StateTable</code> (<code>sentinelbackups</code>) with the other tables, for example in Terraform. The app identity needs access to it.</li>
+<li>List tables and containers of your own with <code>IncludeTable</code>/<code>IncludeContainer</code>, or leave them out with <code>Exclude</code>. A run warns about what it finds and nobody listed (<code>Unlisted</code>).</li>
+<li>Alert on <code>GetStateAsync()</code>: the last outcome and the age of the newest consistent snapshot.</li>
+<li>With <code>NamePrefix</code>/<code>NameSuffix</code> a backup reads and a restore writes the tables and containers of its own environment only, the state table included. A snapshot keeps the declared names, so a snapshot of prod can be restored by an app with the prefix of staging.</li>
+</ul>
+
+<h3>Nightly job example</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">public sealed class NightlyBackup(IBackups backups, ILogger&lt;NightlyBackup&gt; log)
+{
+    [Function("NightlyBackup")]
+    public async Task Run([TimerTrigger("0 0 1 * * *")] TimerInfo timer, CancellationToken token)
+    {
+        var result = await backups.RunAsync(new BackupRunOptions { TimeBudget = TimeSpan.FromMinutes(8) }, token);
+
+        if (result.Status == BackupStatus.Incomplete)
+            log.LogInformation("Time budget used up; the next run continues.");   // simply run again
+
+        foreach (var warning in result.Warnings)
+            log.LogWarning("{Code}: {Message}", warning.Code, warning.Message);
+
+        await backups.PruneAsync(new PruneOptions(DryRun: false), token);
+
+        var state = await backups.GetStateAsync(token);
+        if (state.NewestConsistentSnapshotAt &lt; DateTimeOffset.UtcNow.AddDays(-2))
+            log.LogError("No consistent backup for two days.");                   // wire this to your alerting
+    }
+}</code></pre></div>
+</section>
+
+<section id="testing" aria-labelledby="testing-h">
+<h2 id="testing-h">Testing</h2>
+<p>The package <code>Bfs.Seed.Storage.Testing</code> runs the library on an account in memory: Azure's semantics and limits, a clock that moves only when the test says so, fault injection and a job host. No Azurite, no <code>AddSeedStorage</code>.</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var services = new ServiceCollection()
+    .AddSentinelStorage()
+    .AddStore&lt;User&gt;("users", s =&gt; s.Partition(u =&gt; u.Tenant).Key(u =&gt; u.Id))
+    .AddJobQueue("images", q =&gt; q.Job&lt;ResizeImage&gt;("resize-image"))
+    .AddJobHandler&lt;ResizeImage, ResizeHandler&gt;()
+    .AddSentinelStorageInMemory();               // replaces backends and TimeProvider, before or after AddSentinelStorage
+await using var provider = services.BuildServiceProvider();
+var storage = provider.GetRequiredService&lt;InMemoryStorage&gt;();
+
+storage.Clock.Advance(TimeSpan.FromDays(1));    // what the library sees as now
+await provider.GetRequiredService&lt;IJobQueue&gt;().EnqueueAsync(new ResizeImage("t1", "i1"), new JobOptions { Delay = TimeSpan.FromMinutes(5) });
+var deliveries = await provider.CreateJobHost().RunUntilIdleAsync("images");   // moves the clock to each message, retries included</code></pre></div>
+<h3>Faults</h3>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">var faults = provider.GetRequiredService&lt;InMemoryConnection&gt;().Faults;
+faults.FailAfter(call =&gt; call.IsRecordWrite, new IOException("connection reset"));   // the write happens, the answer is lost</code></pre></div>
+<p><code>storage.Rows("users")</code>, <code>FileNames(...)</code>, <code>BlobNames</code> and <code>Messages(...)</code> show what was written. Several providers on one <code>InMemoryStorage</code> act as several instances of the app. <code>new InMemoryStorage(paging: InMemoryPaging.ShortAndEmpty)</code> returns short and empty pages as Azure may. After <code>AddSentinelStorageInMemory()</code>, <code>AddBackups()</code> also works on the in-memory account; restore into a second <code>InMemoryStorage</code> to test your restore.</p>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Unlike Azurite, a filter compares only columns of the value's type, as Azure does (SPEC T-3).</li>
+<li>If you register <code>IStorageBackend</code> or <code>IFileBackend</code> again after <code>AddBackups()</code>, resolving <code>IBackups</code> throws <code>InvalidOperationException</code>.</li>
+</ul></div>
+</section>
+
+<section id="limits" aria-labelledby="limits-h">
+<h2 id="limits-h">Limits and errors</h2>
+<h3>Exceptions by area</h3>
+<div class="table-wrap" data-label="Exceptions by area, type and cause"><table>
+<caption class="sr-only">Exceptions by area, type and cause</caption>
+<thead><tr><th scope="col">Area</th><th scope="col">Exception</th><th scope="col">When</th></tr></thead>
+<tbody>
+<tr><td>Setup</td><td><code>StoreConfigurationException</code></td><td>invalid store declaration or names</td></tr>
+<tr><td>Writes</td><td><code>DuplicateKeyException</code></td><td>the key exists already</td></tr>
+<tr><td>Writes</td><td><code>ConcurrencyException</code></td><td>the record changed or was deleted since it was read</td></tr>
+<tr><td>Writes</td><td><code>UniqueConstraintException</code></td><td>the value of a unique index is taken</td></tr>
+<tr><td>Writes</td><td><code>UnitOfWorkTooLargeException</code></td><td>more than 100 row operations</td></tr>
+<tr><td>Large units</td><td><code>PartitionBusyException</code></td><td>the partition is locked by a large unit for longer than <code>LargeUnitWait</code></td></tr>
+<tr><td>Queries</td><td><code>ScanNotAllowedException</code></td><td>a query reads all partitions without <code>AllowScan()</code></td></tr>
+<tr><td>Queries</td><td><code>ScanBudgetExceededException</code></td><td>a call without cursor would examine more than <code>MaxScanned</code></td></tr>
+<tr><td>Queries</td><td><code>ArgumentException</code></td><td>invalid cursor, key outside a confined store, invalid raw key</td></tr>
+<tr><td>Indexes</td><td><code>IndexElementLimitException</code></td><td><code>ReindexAsync</code> found records with more than 40 elements in an <code>IndexEach</code></td></tr>
+<tr><td>Migrations</td><td><code>MigrationFailedException</code>, <code>MigrationLockedException</code></td><td>a migration threw; another instance runs the migrations</td></tr>
+<tr><td>Locks</td><td><code>LockUnavailableException</code>, <code>LockLostException</code></td><td>the lock is held by another instance; the lock is no longer held</td></tr>
+<tr><td>Counters</td><td><code>CounterBusyException</code></td><td>too many parallel writers on one counter and window</td></tr>
+<tr><td>Files</td><td><code>ArgumentException</code></td><td><code>ListAsync</code>: size outside 1 to 1,000, undeclared container, invalid prefix or foreign cursor</td></tr>
+<tr><td>Health</td><td><code>OperationCanceledException</code>, <code>StoreConfigurationException</code></td><td><code>CheckAsync</code>: the token was cancelled; a configured name is not valid. A failing resource is in the report, not thrown</td></tr>
+<tr><td>Jobs</td><td><code>PermanentJobException</code></td><td>thrown by your handler: do not retry</td></tr>
+<tr><td>Jobs</td><td><code>InvalidOperationException</code></td><td><code>OutboxCheckDelay</code> out of range</td></tr>
+<tr><td>Backups</td><td><code>BackupRepositoryException</code></td><td>the repository belongs to another source, has an unknown format, a snapshot is missing or damaged, or its lock was lost</td></tr>
+<tr><td>Backups</td><td><code>RestoreTargetNotEmptyException</code>, <code>RestoreInProgressException</code>, <code>RestoreIncompatibleException</code>, <code>RestoreVerificationException</code></td><td>the target holds data; a restore is unfinished; the snapshot does not fit; a restored row differs from the snapshot, or a store cannot be made sound</td></tr>
+</tbody></table></div>
+
+<h3>Limits worth knowing</h3>
+<ul>
+<li>A key has at most 1,024 characters after encoding.</li>
+<li>A unit of work has at most 100 row operations (98 in a table with large units; large units up to 5,000 operations and 32 MB).</li>
+<li>Unique index values: 256 characters. <code>IndexEach</code>: 40 distinct elements per record.</li>
+<li>Records: 1 MiB without long values. Text over 32,768 characters and byte arrays over 64 KiB go to blobs.</li>
+<li>Jobs: 30,000 characters as JSON, delays up to 7 days.</li>
+<li>Uploads: 390 GiB through the app, 5,000 MiB direct.</li>
+<li>File listing: 1 to 1,000 files per page.</li>
+<li>Health check: 5 seconds for all resources together (<code>HealthTimeout</code>), 8 resources in parallel.</li>
+<li>Orphaned overflow blobs (a process died between a long value and its record) stay in the overflow container. The library does not remove them.</li>
+<li>Very slow commits: if a commit takes longer than <code>ClaimTimeout</code> (files: <code>FileGracePeriod</code>), another instance can take its global unique value, or the cleanup can delete its new file, just before it takes effect.</li>
+</ul>
+</section>
+
+<footer>
+  <p>For normative rules see <code>docs/SPEC.md</code>, for the backup design <code>docs/BACKUP-DESIGN.md</code> (both next to this page).</p>
+</footer>
+</div>
+</main>
+</div>
+<script>
+(function () {
+  "use strict";
+  // Tiny C# highlighter: comments, strings, keywords, numbers, types (PascalCase words).
+  var KEYWORDS = new Set(("abstract as async await bool break case catch class const continue decimal default delegate do double else enum false finally float for foreach if in int interface is long namespace new null object out override params private protected public readonly record ref return sealed static string struct switch this throw true try typeof using var void while with required init get set when and or not").split(" "));
+  var TOKEN = /(\/\/[^\n]*)|(\$?@?"(?:[^"\\\n]|\\.)*")|(\b\d[\d_]*(?:\.\d+)?[A-Za-z]*\b)|([A-Za-z_][A-Za-z0-9_]*)/g;
+
+  function esc(text) {
+    return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function highlightCs(source) {
+    var out = "", last = 0, m;
+    TOKEN.lastIndex = 0;
+    while ((m = TOKEN.exec(source)) !== null) {
+      out += esc(source.slice(last, m.index));
+      var cls = null;
+      if (m[1]) cls = "c";
+      else if (m[2]) cls = "s";
+      else if (m[3]) cls = "n";
+      else if (KEYWORDS.has(m[4])) cls = "k";
+      else if (/^[A-Z][A-Za-z0-9]*$/.test(m[4]) && /^[A-Z][a-z0-9]/.test(m[4]) && !/\($/.test(source.slice(m.index + m[4].length, m.index + m[4].length + 1))) cls = "t";
+      out += cls ? '<span class="' + cls + '">' + esc(m[0]) + "</span>" : esc(m[0]);
+      last = m.index + m[0].length;
+    }
+    return out + esc(source.slice(last));
+  }
+
+  function highlightJson(source) {
+    return esc(source).replace(/(&quot;|")([^"\n]*)"(\s*:)?/g, function (all, q, body, colon) {
+      return '<span class="' + (colon ? "t" : "s") + '">"' + body + '"</span>' + (colon || "");
+    });
+  }
+
+  document.querySelectorAll("pre code").forEach(function (block) {
+    var text = block.textContent;
+    block.setAttribute("data-source", text);
+    block.innerHTML = block.classList.contains("lang-json") ? highlightJson(text) : highlightCs(text);
+  });
+
+
+  // Copy buttons. The result is shown next to the button in a pre-rendered live region.
+  document.querySelectorAll(".code .copy").forEach(function (button) {
+    var state = button.parentNode.querySelector(".copy-state");
+    var timer = null;
+    button.addEventListener("click", function () {
+      var code = button.closest(".code").querySelector("code");
+      var text = code.getAttribute("data-source") || code.textContent;
+      function done(ok) {
+        state.textContent = ok ? "Copied" : "Copy failed. Select the code and copy it by hand.";
+        clearTimeout(timer);
+        timer = setTimeout(function () { state.textContent = ""; }, ok ? 2000 : 6000);
+      }
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(false); });
+        return;
+      }
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+      document.body.removeChild(area);
+      done(ok);
+    });
+  });
+
+  // Theme toggle: follows the system until the reader chooses. The button is a toggle for "dark theme".
+  var root = document.documentElement;
+  var toggle = document.getElementById("theme-toggle");
+  var scheme = window.matchMedia("(prefers-color-scheme: dark)");
+  function current() { return root.getAttribute("data-theme") || (scheme.matches ? "dark" : "light"); }
+  function syncToggle() { toggle.setAttribute("aria-pressed", String(current() === "dark")); }
+  toggle.addEventListener("click", function () {
+    root.setAttribute("data-theme", current() === "dark" ? "light" : "dark");
+    syncToggle();
+  });
+  if (scheme.addEventListener) scheme.addEventListener("change", syncToggle);
+  syncToggle();
+
+  // Navigation. Media queries by device class:
+  // the fixed sidebar is used by tablet-landscape and desktop, every other class gets the collapsible contents block.
+  var SIDEBAR = window.matchMedia("((orientation: landscape) and (37.5rem <= width < 80rem) and (height > 31.25rem)), (width >= 80rem)");
+  var toc = document.querySelector(".toc");
+  function syncToc() { toc.open = SIDEBAR.matches; }
+  syncToc();
+  if (SIDEBAR.addEventListener) SIDEBAR.addEventListener("change", syncToc);
+
+  var links = Array.prototype.slice.call(document.querySelectorAll(".side li a"));
+  var byId = {};
+  links.forEach(function (a) {
+    byId[a.getAttribute("href").slice(1)] = a;
+    a.addEventListener("click", function () { if (!SIDEBAR.matches) toc.open = false; });
+  });
+  function mark(id) {
+    links.forEach(function (a) { a.removeAttribute("aria-current"); });
+    if (byId[id]) byId[id].setAttribute("aria-current", "location");
+  }
+  if ("IntersectionObserver" in window) {
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) { if (entry.isIntersecting) mark(entry.target.id); });
+    }, { rootMargin: "0px 0px -70% 0px" });
+    document.querySelectorAll("main section[id]").forEach(function (s) { observer.observe(s); });
+  }
+
+  // Code blocks and tables that scroll sideways get a keyboard stop and a name (WCAG 2.1.1, 4.1.2).
+  function scrollables() {
+    document.querySelectorAll(".code pre, .table-wrap").forEach(function (el) {
+      if (el.scrollWidth > el.clientWidth + 1) {
+        var label = el.matches("pre") ? "Code example, " + el.closest(".code").querySelector(".lang").textContent : el.getAttribute("data-label");
+        el.setAttribute("tabindex", "0");
+        el.setAttribute("role", "region");
+        el.setAttribute("aria-label", label);
+      } else {
+        el.removeAttribute("tabindex");
+        el.removeAttribute("role");
+        el.removeAttribute("aria-label");
+      }
+    });
+  }
+  scrollables();
+  window.addEventListener("resize", scrollables);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(scrollables);
+})();
+</script>
+</body>
+</html>

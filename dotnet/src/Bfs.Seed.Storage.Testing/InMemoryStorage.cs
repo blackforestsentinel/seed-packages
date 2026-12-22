@@ -255,23 +255,7 @@ public sealed class InMemoryFileBackend(InMemoryStorage storage, StorageFaults f
             if (storage.Files.Exists(container, name))
                 throw new IOException($"{container}/{name} exists.");
 
-            var file = new StoredFile(contentType);
-            try
-            {
-                var buffer = new byte[PartSize];
-                int read;
-                while ((read = await content.ReadAsync(buffer, cancellationToken)) > 0)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    await file.AppendAsync(buffer.AsMemory(0, read));
-                }
-            }
-            catch
-            {
-                file.Dispose();
-                throw;
-            }
-
+            var file = await ReceiveAsync(content, contentType, cancellationToken);
             var length = file.Length;
             if (!storage.Files.TryAdd(container, name, file))
             {
@@ -282,6 +266,35 @@ public sealed class InMemoryFileBackend(InMemoryStorage storage, StorageFaults f
             return length;
         }, cancellationToken);
     }
+
+    /// <inheritdoc />
+    public Task<long> ReplaceAsync(string container, string name, Stream content, string contentType, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        return faults.RunAsync(new StorageCall(StorageCallKind.ReplaceFile, container) { Name = name }, async () =>
+        {
+            TableData.ValidateBlob(container, name);
+            if (string.IsNullOrWhiteSpace(contentType))
+                throw TableData.Rejected("an upload without a content type");
+            var file = await ReceiveAsync(content, contentType, cancellationToken);
+            var length = file.Length;
+            storage.Files.Put(container, name, file);
+            return length;
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public Task<BlobPart?> ReadPartAsync(string container, string name, long offset, int count, ETag? version, CancellationToken cancellationToken = default) =>
+        Run(new StorageCall(StorageCallKind.ReadFilePart, container) { Name = name }, () =>
+        {
+            if (offset < 0 || count <= 0)
+                throw TableData.Rejected($"a read of {count} bytes at {offset}");
+            return storage.Files.ReadPart(container, name, offset, count, version);
+        }, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<Uri> CreateFileUrlAsync(string container, string name, DateTimeOffset expiresAt, DateTimeOffset? windowStart, CancellationToken cancellationToken = default) =>
+        Run(new StorageCall(StorageCallKind.FileUrl, container) { Name = name }, () => storage.Files.Link("r", container, name, expiresAt), cancellationToken);
 
     /// <inheritdoc />
     public Task<long?> GetSizeAsync(string container, string name, CancellationToken cancellationToken = default) =>
@@ -327,6 +340,28 @@ public sealed class InMemoryFileBackend(InMemoryStorage storage, StorageFaults f
     /// <summary>The account has every container: the probe succeeds unless a fault of the connection says otherwise (SPEC T-9).</summary>
     public Task ProbeContainerAsync(string container, bool write, CancellationToken cancellationToken = default) =>
         faults.RunAsync(new StorageCall(StorageCallKind.Probe, container) { Resource = StorageResourceKind.Container, Writes = write }, () => Task.FromResult(true), cancellationToken);
+
+    private static async Task<StoredFile> ReceiveAsync(Stream content, string contentType, CancellationToken cancellationToken)
+    {
+        var file = new StoredFile(contentType);
+        try
+        {
+            var buffer = new byte[PartSize];
+            int read;
+            while ((read = await content.ReadAsync(buffer, cancellationToken)) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await file.AppendAsync(buffer.AsMemory(0, read));
+            }
+
+            return file;
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
 
     private Task<TResult> Run<TResult>(StorageCall call, Func<TResult> body, CancellationToken cancellationToken)
     {

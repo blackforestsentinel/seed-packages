@@ -135,12 +135,16 @@ internal sealed class RecordMapper(IStorageBackend backend, SentinelStorageOptio
             }
             else if (property.IsKey)
             {
-                values[property.Ordinal] = FromKey(model.KeyLayout, row.RowKey, property) ?? FromKey(model.PartitionLayout, row.PartitionKey, property) ?? StoreModel.Missing;
+                values[property.Ordinal] = FromKey(model, row, property) ?? StoreModel.Missing;
             }
         }
 
         return values;
     }
+
+    /// <summary>The value of a key or partition property as the keys of the row give it (M-8); null if they do not.</summary>
+    public static object? FromKey(StoreModel model, TableRow row, PropertyModel property) =>
+        FromKey(model.KeyLayout, row.RowKey, property) ?? FromKey(model.PartitionLayout, row.PartitionKey, property);
 
     private static object? FromKey(KeyLayout layout, string key, PropertyModel property)
     {

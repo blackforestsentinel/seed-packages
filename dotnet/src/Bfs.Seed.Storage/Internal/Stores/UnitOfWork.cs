@@ -25,7 +25,7 @@ internal sealed class UnitOfWork(StorageCore core, string table, string partitio
         CheckOpen();
         ArgumentNullException.ThrowIfNull(job);
         JobMessages.OutboxCheckDelay(core);
-        var outboxJob = OutboxJob.Of(JobMessages.Prepare(core, typeof(TJob), job, options), Outbox.NewRowKey());
+        var outboxJob = OutboxJob.Of(core, JobMessages.Prepare(core, typeof(TJob), job, options), Outbox.NewRowKey());
         rowKeys.Add(outboxJob.RowKey);
         jobs.Add(outboxJob);
         return this;

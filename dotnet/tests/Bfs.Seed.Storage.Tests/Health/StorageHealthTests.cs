@@ -146,6 +146,22 @@ public abstract class StorageHealthTests(StorageEnvironment environment) : Stora
 
     [StorageFact]
     [Trait("Rule", "H-2")]
+    [Trait("Rule", "F-34")]
+    public async Task Raw_containers_are_checked_also_without_tracked_files()
+    {
+        var app = Host(_ => { }, o => o.RawFileContainers = [Legacy, Env.FilesContainer + "-more"]);
+        Resource[] raw = [(StorageResourceKind.Container, Legacy), (StorageResourceKind.Container, Env.FilesContainer + "-more")];
+        await ProvisionAsync(app, raw, raw[1]);
+
+        var report = await Health(app).CheckAsync();
+
+        Check.Sequence(InOrder(raw), report.Resources.Select(r => (r.Kind, r.Name)), "Both raw containers and nothing else.");
+        Check.Sequence([raw[1]], report.Failures.Select(r => (r.Kind, r.Name)), "The one that is missing.");
+        Check.Equal(StorageHealthStatus.Missing, report.Failures.Single().Status, "Its status.");
+    }
+
+    [StorageFact]
+    [Trait("Rule", "H-2")]
     public async Task An_app_that_declares_nothing_has_nothing_to_check()
     {
         var report = await Health(Host(_ => { })).CheckAsync();

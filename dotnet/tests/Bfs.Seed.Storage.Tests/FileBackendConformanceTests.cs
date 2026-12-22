@@ -199,7 +199,84 @@ public abstract class FileBackendConformanceTests(StorageEnvironment environment
         await Check.ThrowsAsync<OperationCanceledException>(() => RawFiles.ReadRangeAsync(Container, "a", 0, 1, cancelled), "ReadRangeAsync");
         await Check.ThrowsAsync<OperationCanceledException>(() => RawFiles.DeleteAsync(Container, "a", cancelled), "DeleteAsync");
         await Check.ThrowsAsync<OperationCanceledException>(() => RawFiles.ListAsync(Container, "", 10, null, cancelled), "ListAsync");
+        await Check.ThrowsAsync<OperationCanceledException>(() => RawFiles.ReplaceAsync(Container, "a", Text("x"), "text/plain", cancelled), "ReplaceAsync");
+        await Check.ThrowsAsync<OperationCanceledException>(() => RawFiles.ReadPartAsync(Container, "a", 0, 1, null, cancelled), "ReadPartAsync");
         Check.Equal(null, await RawFiles.GetSizeAsync(Container, "a"), "Size of the blob of the cancelled upload.");
+    }
+
+    [StorageTheory]
+    [InlineData(3)]
+    [InlineData(20 * 1024 * 1024)]
+    [Trait("Rule", "F-35")]
+    public async Task ReplaceAsync_creates_a_blob_or_replaces_content_and_content_type(int size)
+    {
+        Check.Equal(5, await RawFiles.ReplaceAsync(Container, "a", Text("first"), "text/plain"), "A new blob.");
+        var first = Check.NotNull(await RawFiles.ReadPartAsync(Container, "a", 0, 100, null), "The first version.");
+        var content = new GeneratedStream(size);
+
+        Check.Equal(size, await RawFiles.ReplaceAsync(Container, "a", content, "image/png"), "ReplaceAsync returns the size.");
+
+        var blob = Assert.Single((await RawFiles.ListAsync(Container, "", 10, null)).Blobs);
+        Check.Equal(((long)size, "image/png"), (blob.Size, blob.ContentType), "Size and content type of the new version.");
+        var second = Check.NotNull(await RawFiles.ReadPartAsync(Container, "a", 0, 100, null), "The second version.");
+        var expected = new byte[Math.Min(size, 100)];
+        content.Fill(expected, 0);
+        Check.Sequence(expected, second.Content.ToArray(), "Its content.");
+        Assert.NotEqual(first.Version, second.Version);
+    }
+
+    [StorageTheory]
+    [InlineData(5)]
+    [InlineData(20 * 1024 * 1024)]
+    [Trait("Rule", "F-35")]
+    public async Task If_the_source_of_ReplaceAsync_throws_the_old_blob_stays(int position)
+    {
+        await RawFiles.ReplaceAsync(Container, "a", Text("first"), "text/plain");
+        var error = new InvalidDataException("source broke");
+
+        Assert.Same(error, await Check.Capture(() => RawFiles.ReplaceAsync(Container, "a", new GeneratedStream(30 * 1024 * 1024, failure: (position, error)), "image/png")));
+
+        Check.Equal("first", await ReadAsync("a", 0, 100), "The old content.");
+    }
+
+    [StorageFact]
+    [Trait("Rule", "F-35")]
+    public async Task ReadPartAsync_gives_parts_of_one_version()
+    {
+        await RawFiles.ReplaceAsync(Container, "a", Text("0123456789"), "text/plain");
+        await RawFiles.ReplaceAsync(Container, "empty", Text(""), "text/plain");
+
+        var first = Check.NotNull(await RawFiles.ReadPartAsync(Container, "a", 0, 4, null), "The first part.");
+        Check.Equal(("0123", 10L), (first.Content.ToString(), first.FileSize), "A part tells the size of the blob.");
+        var last = Check.NotNull(await RawFiles.ReadPartAsync(Container, "a", 8, 5, first.Version), "The last part.");
+        Check.Equal(("89", 10L, first.Version), (last.Content.ToString(), last.FileSize, last.Version), "Fewer bytes at the end.");
+        var behind = Check.NotNull(await RawFiles.ReadPartAsync(Container, "a", 10, 5, first.Version), "Behind the end.");
+        Check.Equal(("", 10L, first.Version), (behind.Content.ToString(), behind.FileSize, behind.Version), "Empty, not null.");
+        var empty = Check.NotNull(await RawFiles.ReadPartAsync(Container, "empty", 0, 5, null), "An empty blob.");
+        Check.Equal(("", 0L), (empty.Content.ToString(), empty.FileSize), "Empty, not null.");
+        Check.Null(await RawFiles.ReadPartAsync(Container, "missing", 0, 5, null), "A missing blob.");
+
+        await RawFiles.ReplaceAsync(Container, "a", Text("abcdefghij"), "text/plain");
+        await Check.ThrowsAsync<IOException>(() => RawFiles.ReadPartAsync(Container, "a", 4, 4, first.Version), "Another version.");
+        await Check.ThrowsAsync<IOException>(() => RawFiles.ReadPartAsync(Container, "a", 10, 4, first.Version), "Another version, behind the end.");
+        await RawFiles.DeleteAsync(Container, "a");
+        Check.Null(await RawFiles.ReadPartAsync(Container, "a", 4, 4, first.Version), "Deleted.");
+    }
+
+    [StorageFact]
+    [Trait("Rule", "F-37")]
+    public async Task CreateFileUrlAsync_gives_a_link_with_the_headers_of_the_blob_until_it_expires()
+    {
+        await RawFiles.ReplaceAsync(Container, "a", Text("x"), "image/png");
+        var now = Env.Time.GetUtcNow();
+        now = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond));
+
+        var link = await RawFiles.CreateFileUrlAsync(Container, "a", now.AddHours(1), now.AddHours(-1));
+        var response = await Env.GetLinkAsync(link);
+
+        Check.Equal((200, "image/png", null), (response.Status, response.ContentType, response.ContentDisposition), "The response.");
+        Check.Equal(link, await RawFiles.CreateFileUrlAsync(Container, "a", now.AddHours(1), now.AddHours(-1)), "The same arguments give the same link.");
+        Check.Equal(403, (await Env.GetLinkAsync(await RawFiles.CreateFileUrlAsync(Container, "a", now.AddMinutes(-5), null))).Status, "An expired link.");
     }
 
     private static Dictionary<string, string> BlockBlob(string contentType) => new() { ["x-ms-blob-type"] = "BlockBlob", ["x-ms-blob-content-type"] = contentType };

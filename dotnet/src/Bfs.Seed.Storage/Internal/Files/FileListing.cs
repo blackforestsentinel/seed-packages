@@ -31,6 +31,15 @@ internal static class FileListing
         return prefix;
     }
 
+    public static FileEntry Entry(ListedBlob blob, string? container) => new()
+    {
+        Name = blob.Name,
+        Container = container,
+        Size = blob.Size,
+        ContentType = string.IsNullOrEmpty(blob.ContentType) ? DefaultContentType : blob.ContentType,
+        LastModified = blob.LastModified,
+    };
+
     /// <summary>A cursor: the continuation of the backend, bound to container and prefix.</summary>
     public static string WriteCursor(string? container, string prefix, string continuation) =>
         Write($"{Version}\n{Scope(container, prefix)}\n{continuation}");

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Web;
+using Azure;
 
 namespace Bfs.Seed.Storage.Testing;
 
@@ -21,6 +22,8 @@ internal sealed class FileData(TimeProvider clock) : IDisposable
 {
     private readonly Lock gate = new();
     private readonly Dictionary<(string Container, string Name), StoredFile> files = [];
+
+    private long versions;
 
     /// <summary>Signs the links of this account: a link changed in any part (another blob, a later expiry) is refused like one of Azure.</summary>
     private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
@@ -66,9 +69,41 @@ internal sealed class FileData(TimeProvider clock) : IDisposable
     {
         lock (gate)
         {
-            file.LastModified = clock.GetUtcNow();
+            Stamp(file);
             return files.TryAdd((container, name), file);
         }
+    }
+
+    /// <summary>Puts the file in place at once, whether there is one of that name or not (SPEC F-35).</summary>
+    public void Put(string container, string name, StoredFile file)
+    {
+        lock (gate)
+        {
+            Stamp(file);
+            files.Remove((container, name), out var old);
+            files.Add((container, name), file);
+            old?.Dispose();
+        }
+    }
+
+    /// <summary>A part of one version of a file; null when there is none.</summary>
+    /// <exception cref="IOException">the file has another version</exception>
+    public BlobPart? ReadPart(string container, string name, long offset, int count, ETag? version)
+    {
+        lock (gate)
+        {
+            if (!files.TryGetValue((container, name), out var file))
+                return null;
+            return version is null || version == file.Version
+                ? new BlobPart(new BinaryData(file.Read(offset, count)), file.Length, file.Version)
+                : throw new IOException($"{container}/{name} was replaced while it was read.");
+        }
+    }
+
+    private void Stamp(StoredFile file)
+    {
+        file.LastModified = clock.GetUtcNow();
+        file.Version = new ETag($"\"file-{++versions}\"");
     }
 
     /// <summary>
@@ -215,6 +250,9 @@ internal sealed class StoredFile(string contentType) : IDisposable
     public string ContentType { get; } = contentType;
 
     public DateTimeOffset LastModified { get; set; }
+
+    /// <summary>Changes with every write under the name.</summary>
+    public ETag Version { get; set; }
 
     public long Length => content.Length;
 

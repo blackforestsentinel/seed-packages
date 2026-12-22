@@ -104,7 +104,10 @@ public sealed record FileEntry
     /// <summary>The blob name, as in <see cref="FileRef.Name"/>.</summary>
     public required string Name { get; init; }
 
-    /// <summary>The container as in <see cref="FileRef.Container"/>: null for <see cref="SentinelStorageOptions.FilesContainer"/>.</summary>
+    /// <summary>
+    /// The container as in <see cref="FileRef.Container"/>: null for <see cref="SentinelStorageOptions.FilesContainer"/>. For a file of
+    /// <see cref="IRawFiles.ListAsync"/> its raw container, which every other method of <see cref="IFileStore"/> refuses (SPEC F-34).
+    /// </summary>
     public string? Container { get; init; }
 
     /// <summary>Size in bytes.</summary>
@@ -123,6 +126,7 @@ public sealed record FileEntry
     /// A reference to the file for reading it (<see cref="IFileStore.OpenReadAsync"/>, <see cref="IFileStore.GetReadUrlAsync"/>,
     /// <see cref="IFileStore.ExistsAsync"/>), with <see cref="LastModified"/> as <see cref="FileRef.UploadedAt"/> and no SHA-256.
     /// To give the file to a record, use the reference of its upload or <see cref="IFileStore.AdoptAsync"/>.
+    /// For a file of <see cref="IRawFiles.ListAsync"/> use its <see cref="Name"/> as the path instead: <see cref="IFileStore"/> refuses the reference.
     /// </summary>
     /// <param name="fileName">Original file name for downloads, if known.</param>
     public FileRef ToFileRef(string? fileName = null) =>
@@ -218,6 +222,14 @@ public interface IFileStore
             return false;
         }
     }
+
+    /// <summary>
+    /// The files of a container of <see cref="SentinelStorageOptions.RawFileContainers"/> by path, without tracking: for apps that
+    /// choose names themselves, overwrite files or keep plain names in their data (SPEC F-33 to F-39).
+    /// </summary>
+    /// <param name="container">The container as declared.</param>
+    /// <exception cref="ArgumentException">the container is not declared in RawFileContainers</exception>
+    IRawFiles Raw(string container) => throw new NotSupportedException($"{GetType().Name} has no raw files.");
 }
 
 /// <summary>Shortcuts for text and small files.</summary>

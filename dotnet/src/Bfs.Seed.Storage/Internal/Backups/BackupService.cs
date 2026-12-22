@@ -27,6 +27,7 @@ internal sealed partial class BackupService : IBackups
     public const string RoleFailedJobs = "FailedJobs";
     public const string RoleOverflow = "Overflow";
     public const string RoleIncluded = "Included";
+    public const string RoleRaw = "Raw";
 
     private readonly InnerPorts ports;
     private readonly BackupGate gate;
@@ -299,6 +300,10 @@ internal sealed partial class BackupService : IBackups
         // BK-62: files can be in these too (SPEC F-20).
         foreach (var name in Storage.FileContainers ?? [])
             AddContainer(name, RoleFiles);
+
+        // BK-67: before the included ones, for the write stop holds until the last container that the library writes.
+        foreach (var name in Storage.RawFileContainers)
+            AddContainer(name, RoleRaw);
         foreach (var name in options.Containers)
             AddContainer(name, RoleIncluded);
 

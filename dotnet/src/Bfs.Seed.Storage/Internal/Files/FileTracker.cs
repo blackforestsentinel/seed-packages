@@ -35,6 +35,9 @@ internal sealed class FileTracker(StorageCore core)
     /// <summary>Claims a file that the record is about to drop.</summary>
     public async Task ClaimDroppedAsync(FileId file, FileOwner owner, string token, List<FileClaim> held, CancellationToken cancellationToken)
     {
+        // F-34: the container is raw by now. The record drops its reference, and the blob stays.
+        if (core.FilePlaces.IsRaw(file.Container))
+            return;
         for (var attempt = 0; attempt < Attempts; attempt++)
         {
             var row = await core.FileRows.GetAsync(file, cancellationToken)
@@ -92,6 +95,10 @@ internal sealed class FileTracker(StorageCore core)
     /// <returns>True if there was a blob; null if the row has changed.</returns>
     public async Task<bool?> DeleteAsync(FileRow row, DateTimeOffset since, CancellationToken cancellationToken)
     {
+        // F-34: never a blob of a raw container; only the tracking ends.
+        if (core.FilePlaces.IsRaw(row.Container))
+            return await ReleaseAsync(row, cancellationToken);
+
         var deleting = await core.FileRows.TryWriteAsync(
             (row with { State = FileState.Deleting, Owner = null, ClaimedAt = null, Token = null }).WithSince(since), cancellationToken);
         if (deleting is null)

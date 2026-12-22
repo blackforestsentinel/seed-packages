@@ -10,6 +10,7 @@ internal sealed partial class StoreDeclaration
 
     private string? addedAtProperty;
     private string? expiresAtProperty;
+    private bool purgesByScan;
     private TimeSpan? lifetime;
     private string? lifetimeFrom;
     private bool declaresLifetime;
@@ -23,12 +24,13 @@ internal sealed partial class StoreDeclaration
         TrackAdded(acrossPartitions);
     }
 
-    public void ExpiresAt(LambdaExpression property)
+    public void ExpiresAt(LambdaExpression property, ExpiryOptions? options = null)
     {
         var name = PropertyName(property);
         if (expiresAtProperty is not null)
             throw Invalid("ExpiresAt is declared twice");
         expiresAtProperty = name;
+        purgesByScan = options is { IsPurgedByScan: true };
     }
 
     public void ExpireAfter(TimeSpan value, LambdaExpression? from)
@@ -47,7 +49,9 @@ internal sealed partial class StoreDeclaration
         var addedAt = addedAtProperty is null ? null : DateProperty(properties, addedAtProperty, "TrackAdded");
         var at = expiresAtProperty is null ? null : DateProperty(properties, expiresAtProperty, "ExpiresAt");
         var from = lifetimeFrom is null ? null : DateProperty(properties, lifetimeFrom, "ExpireAfter");
-        model.SetTimes(addedAt, at is null && lifetime is null ? null : new ExpiryModel(at, lifetime, from));
+        if (purgesByScan && declaresLifetime)
+            throw Invalid("PurgeByScan finds records by the property of ExpiresAt; it cannot be combined with ExpireAfter");
+        model.SetTimes(addedAt, at is null && lifetime is null ? null : new ExpiryModel(at, lifetime, from, purgesByScan));
         return model;
     }
 

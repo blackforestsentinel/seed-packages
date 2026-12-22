@@ -362,7 +362,7 @@ builder.Services.AddStore&lt;User&gt;("users", s =&gt; s
 
 <section id="setup" aria-labelledby="setup-h">
 <h2 id="setup-h">Setup and DI</h2>
-<p><code>AddSentinelStorage</code> registers the library; <code>AddStore</code>, <code>AddMigration</code>, <code>AddJobQueue</code>, <code>AddJobHandler</code>, <code>AddExpiryPurge</code> and <code>AddBackups</code> add to it. All services are singletons: <code>IStore&lt;T&gt;</code>, <code>IFileStore</code>, <code>IMigrationRunner</code>, <code>ILocks</code>, <code>ICounters</code>, <code>ISequences</code>, <code>IExpiredRecords</code>, <code>IJobQueue</code>, <code>IJobDispatcher</code>, <code>IFailedJobs</code>, <code>IStorageManifest</code>, <code>IBackups</code> and <code>IUnitRecovery</code>.</p>
+<p><code>AddSentinelStorage</code> registers the library; <code>AddStore</code>, <code>AddMigration</code>, <code>AddJobQueue</code>, <code>AddJobHandler</code>, <code>AddExpiryPurge</code>, <code>AddExpiryHandler</code> and <code>AddBackups</code> add to it. All services are singletons: <code>IStore&lt;T&gt;</code>, <code>IFileStore</code>, <code>IMigrationRunner</code>, <code>ILocks</code>, <code>ICounters</code>, <code>ISequences</code>, <code>IExpiredRecords</code>, <code>IJobQueue</code>, <code>IJobDispatcher</code>, <code>IFailedJobs</code>, <code>IStorageManifest</code>, <code>IBackups</code> and <code>IUnitRecovery</code>.</p>
 <div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">builder.Services.AddSentinelStorage(o =&gt;
 {
     o.FileGracePeriod = TimeSpan.FromHours(24);     // how long an unreferenced upload may live
@@ -771,6 +771,24 @@ FilePage first = await files.ListAsync(50, null, own);              // pages and
 <li><code>OnlyTracked</code> does not tell whether a record has the file: a file that no record has taken yet is listed too.</li>
 <li>A cursor continues only a listing with the same <code>OnlyTracked</code>. With the other value it is an <code>ArgumentException</code>.</li>
 </ul></div>
+<h3>Raw files</h3>
+<p>For apps that choose blob names themselves, overwrite files or keep plain names in their data, <code>Raw</code> gives the files of a container by path, without tracking (SPEC F-33 to F-39).</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddSentinelStorage(o =&gt; o.RawFileContainers = ["exports", "pictures"]);
+
+IRawFiles exports = files.Raw("exports");
+await exports.PutAsync($"{exportId}/project.json", stream, "application/json");   // overwrites unless overwrite: false
+await using Stream? content = await exports.OpenReadAsync($"{exportId}/project.json");   // null: not there
+int deleted = await exports.DeleteFolderAsync(exportId);
+
+// The same link all day, so that browsers can cache the picture
+Uri link = await files.Raw("pictures").GetReadUrlAsync(path, new ReadUrlOptions(TimeSpan.FromHours(1), StableFor: TimeSpan.FromDays(1)));</code></pre></div>
+<div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
+<li>Raw files belong to no record and <code>CleanupAsync</code> never touches them. Delete them yourself.</li>
+<li>A container is raw or tracked, never both. The other methods of <code>IFileStore</code> refuse a raw container.</li>
+<li><code>DeleteFolderAsync("tenant/4")</code> touches neither <code>tenant/42/</code> nor a file named <code>tenant/4</code>. If it throws an <code>AggregateException</code>, call it again to delete the rest.</li>
+<li><code>MinimumLifetime</code> and <code>StableFor</code> are at most 7 days together. With a managed identity a link is stable within one instance until it restarts; other instances give other links.</li>
+<li>An overwritten file keeps its link, so browsers may show the old content.</li>
+</ul></div>
 </section>
 
 <section id="locks" aria-labelledby="locks-h">
@@ -817,13 +835,16 @@ if (!result.Accepted)
 await counters.AddAsync(new CounterKey("storage-bytes", tenant), bytes);                 // Total: one counter for all time
 await counters.AddAsync(new CounterKey("articles", tenant, CounterWindow.Day), -1, at: reservedAt); // give back in its window
 var history = await counters.GetHistoryAsync(new CounterKey("articles", tenant, CounterWindow.Day), from, to);
-await counters.PurgeAsync("articles", DateTimeOffset.UtcNow.AddDays(-90));              // nightly, from a timer</code></pre></div>
+await counters.PurgeAsync("articles", DateTimeOffset.UtcNow.AddDays(-90));              // nightly, from a timer
+await counters.DeleteAsync("articles", $"{tenant}/{user}");                              // one scope, all windows and Total
+await counters.DeleteByScopePrefixAsync("articles", $"{tenant}/");                       // every scope that starts like this</code></pre></div>
 <p><code>TryAddAsync(key, amount, limit)</code> checks a single limit and <code>GetAsync(key)</code> reads the current value.</p>
 <div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
 <li>Windows are in UTC. Weeks start on Monday; months and years follow the calendar. Values never go below zero.</li>
 <li>Pass an <code>operationId</code> when a call may be repeated (a retried HTTP request, a redelivered job). Without one, an error other than a conflict leaves open whether the add happened.</li>
 <li><code>TryAddAllAsync</code> is not atomic across counters: others can see the first counters raised until a refusal gives the amount back.</li>
 <li>More than about 20 parallel writers on one counter and window can throw <code>CounterBusyException</code>.</li>
+<li>Deleting is per name and not atomic: after a failure, call it again. A very long scope with special characters that was last written by 0.12.0 or earlier is found by its exact scope only, not by prefix.</li>
 </ul></div>
 </section>
 
@@ -907,6 +928,7 @@ await failedJobs.PurgeAsync(DateTimeOffset.UtcNow.AddDays(-30));</code></pre></d
     .Job&lt;ResizeImage&gt;("resize-image")
     .AcceptLegacy(text =&gt; JsonSerializer.Deserialize&lt;ResizeImage&gt;(text), job =&gt; job.ArticleId))   // null: not this type</code></pre></div>
 <p>Parsers are tried in order of declaration, on the text and on its Base64 decoding. The other way round, <code>IJobQueue.SendRawAsync(queue, text)</code> and <code>IUnitOfWork.EnqueueRaw(queue, text)</code> send a text as it is. The outbox guarantees hold for <code>EnqueueRaw</code>. For a queue the app does not declare, set <code>OutboxCheckQueue</code> to a queue its dispatcher serves.</p>
+<p>While a release without the library still reads the queue, add <code>.SendAs(JobWireFormat.Additive)</code>: jobs and retries are then sent as the job's own JSON with one more property, <code>$job</code>, which other consumers ignore. The dispatcher reads every form whatever is set. The old release must be able to parse the JSON of your job type as <code>JsonOptions</code> writes it, and it cannot read check messages, so set <code>OutboxCheckQueue</code>. If library releases up to 0.12.0 share the queue, first deploy a release that reads all forms, then the one that sends additively.</p>
 </section>
 
 <section id="expiry" aria-labelledby="expiry-h">
@@ -919,10 +941,22 @@ services.AddStore&lt;CacheEntry&gt;("cache", s =&gt; s.Partition(c =&gt; c.Area)
 
 public Task Run([TimerTrigger("0 30 3 * * *")] TimerInfo timer, CancellationToken token) =&gt; expired.PurgeAsync(token); // IExpiredRecords
 await expired.PurgeAsync&lt;RefreshToken&gt;(token);      // one type only</code></pre></div>
+<p>If a record owns things the library does not track, such as blobs of your own, a handler removes them before the record is deleted. It gets the whole record, also when a write removes an expired record that is in its way:</p>
+<div class="code"><div class="code-bar"><span class="lang">C#</span><div class="code-actions"><span class="copy-state" role="status"></span><button class="btn copy" type="button">Copy code</button></div></div><pre><code class="lang-cs">services.AddExpiryHandler&lt;Attachment, DeleteAttachmentPictures&gt;(); // one per type
+
+public sealed class DeleteAttachmentPictures(IPictureStore pictures) : IExpiryHandler&lt;Attachment&gt;
+{
+    // Can run more than once for a record: make it repeatable.
+    public Task BeforePurgeAsync(Attachment upload, CancellationToken token) =&gt; pictures.DeleteIfExistsAsync(upload.PictureNames, token);
+}</code></pre></div>
+<p>For small tables, <code>ExpiresAt(x =&gt; x.ExpiresAtUtc, o =&gt; o.PurgeByScan())</code> saves the extra call per new record: the purge looks through the store with a filter on the server. It also finds records an older release without the expiry wrote.</p>
 <div class="callout callout-warn"><p class="callout-title"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>Gotchas</p><ul>
 <li><code>ExpireAfter</code> without <code>from</code> counts from the last write.</li>
 <li>Each instance decides by its own clock.</li>
 <li>Records written before the declaration expire by their properties. <code>ReindexAsync</code> lets the purge find them (SPEC E).</li>
+<li>If an expiry handler throws, the record stays and the next purge tries again; a write that met the record fails. Delete what the record names, not what follows from its key (SPEC E-9).</li>
+<li><code>PurgeByScan</code> does not combine with <code>ExpireAfter</code>. Switching back to the default needs <code>ReindexAsync</code> (SPEC E-10).</li>
+<li>If an older release changes the <code>ExpiresAt</code> property, the property counts. Moved earlier, the record is invisible in time, but without <code>PurgeByScan</code> it is purged only at the time listed before (SPEC E-11).</li>
 <li>A failed purge of the hosted service is logged and tried again at the next interval. A second <code>AddExpiryPurge</code> call replaces the interval (SPEC E-8).</li>
 </ul></div>
 </section>
@@ -1134,10 +1168,13 @@ faults.FailAfter(call =&gt; call.IsRecordWrite, new IOException("connection rese
 <tr><td>Migrations</td><td><code>MigrationFailedException</code>, <code>MigrationLockedException</code></td><td>a migration threw; another instance runs the migrations</td></tr>
 <tr><td>Locks</td><td><code>LockUnavailableException</code>, <code>LockLostException</code></td><td>the lock is held by another instance; the lock is no longer held</td></tr>
 <tr><td>Counters</td><td><code>CounterBusyException</code></td><td>too many parallel writers on one counter and window</td></tr>
-<tr><td>Files</td><td><code>ArgumentException</code></td><td><code>ListAsync</code>: size outside 1 to 1,000, undeclared container, invalid prefix or foreign cursor</td></tr>
+<tr><td>Files</td><td><code>ArgumentException</code></td><td><code>ListAsync</code>: size outside 1 to 1,000, undeclared container, invalid prefix or foreign cursor. <code>Raw</code>: undeclared container, invalid path or folder</td></tr>
+<tr><td>Files</td><td><code>IOException</code></td><td>raw files: <code>PutAsync</code> with <code>overwrite: false</code> found a file; a file was replaced while it was read or written</td></tr>
+<tr><td>Files</td><td><code>AggregateException</code></td><td><code>DeleteFolderAsync</code> could not delete some files; call it again</td></tr>
 <tr><td>Health</td><td><code>OperationCanceledException</code>, <code>StoreConfigurationException</code></td><td><code>CheckAsync</code>: the token was cancelled; a configured name is not valid. A failing resource is in the report, not thrown</td></tr>
 <tr><td>Jobs</td><td><code>PermanentJobException</code></td><td>thrown by your handler: do not retry</td></tr>
 <tr><td>Jobs</td><td><code>InvalidOperationException</code></td><td><code>OutboxCheckDelay</code> out of range</td></tr>
+<tr><td>Jobs</td><td><code>ArgumentException</code></td><td>the job is too large, or, with <code>JobWireFormat.Additive</code>, not a JSON object or one with a property <code>$job</code></td></tr>
 <tr><td>Backups</td><td><code>BackupRepositoryException</code></td><td>the repository belongs to another source, has an unknown format, a snapshot is missing or damaged, or its lock was lost</td></tr>
 <tr><td>Backups</td><td><code>RestoreTargetNotEmptyException</code>, <code>RestoreInProgressException</code>, <code>RestoreIncompatibleException</code>, <code>RestoreVerificationException</code></td><td>the target holds data; a restore is unfinished; the snapshot does not fit; a restored row differs from the snapshot, or a store cannot be made sound</td></tr>
 </tbody></table></div>

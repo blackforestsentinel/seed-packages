@@ -1,3 +1,4 @@
+using Azure;
 using Azure.Storage.Sas;
 using Bfs.Seed.Storage;
 using Bfs.Seed.Storage.Internal;
@@ -15,6 +16,12 @@ public sealed record ListedBlob(string Name, long Size, string? ContentType, Dat
 /// <param name="Blobs">The blobs, ascending by name.</param>
 /// <param name="Continuation">For the next page; null at the end.</param>
 public sealed record ListedBlobPage(IReadOnlyList<ListedBlob> Blobs, string? Continuation);
+
+/// <summary>A part of a blob, from <see cref="IFileBackend.ReadPartAsync"/>.</summary>
+/// <param name="Content">The bytes; fewer than asked for only at the end of the blob, none behind it.</param>
+/// <param name="FileSize">Size of the whole blob in bytes.</param>
+/// <param name="Version">Changes with every write of the blob.</param>
+public sealed record BlobPart(BinaryData Content, long FileSize, ETag Version);
 
 /// <summary>The port for file content, next to <see cref="IStorageBackend"/>. Registered by AddSentinelStorage unless one is registered already.</summary>
 public interface IFileBackend
@@ -61,6 +68,44 @@ public interface IFileBackend
     /// <exception cref="NotSupportedException">this backend cannot check (the default)</exception>
     Task ProbeContainerAsync(string container, bool write, CancellationToken cancellationToken = default) =>
         throw new NotSupportedException($"{GetType().Name} cannot probe containers.");
+
+    /// <summary>
+    /// Creates a blob or replaces the one of that name, content and content type at once: readers see the old blob or the new
+    /// one. If it throws, the old blob is unchanged, or the new one is in place because only the answer was lost; it deletes
+    /// neither. Reads a stream of unknown length in parts and returns its size. See SPEC F-35.
+    /// </summary>
+    /// <exception cref="IOException">another writer replaced the blob while the parts were sent, so that they are gone</exception>
+    /// <exception cref="NotSupportedException">this backend cannot replace blobs (the default)</exception>
+    Task<long> ReplaceAsync(string container, string name, Stream content, string contentType, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException($"{GetType().Name} cannot replace blobs.");
+
+    /// <summary>
+    /// Reads up to <paramref name="count"/> bytes (at least 1) from <paramref name="offset"/> with the size and version of the
+    /// blob; null when it does not exist.
+    /// </summary>
+    /// <param name="container">The container.</param>
+    /// <param name="name">The blob name.</param>
+    /// <param name="offset">Where to start.</param>
+    /// <param name="count">The most bytes to return.</param>
+    /// <param name="version">Only this version, from an earlier part; null: the current one.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <exception cref="IOException">the blob has another version by now</exception>
+    /// <exception cref="NotSupportedException">this backend cannot read versions (the default)</exception>
+    Task<BlobPart?> ReadPartAsync(string container, string name, long offset, int count, ETag? version, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException($"{GetType().Name} cannot read versions of blobs.");
+
+    /// <summary>
+    /// A signed link for reading whose responses carry the blob's own content type. Sends no request per link. The same
+    /// arguments with a <paramref name="windowStart"/> give the same link, as far as the backend signs with the same key (SPEC F-38).
+    /// </summary>
+    /// <param name="container">The container.</param>
+    /// <param name="name">The blob name.</param>
+    /// <param name="expiresAt">When the link expires, in whole seconds; at most 7 days after now and after <paramref name="windowStart"/>.</param>
+    /// <param name="windowStart">Start of the window in which the link must stay the same; null: it need not.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    /// <exception cref="NotSupportedException">this backend cannot create such links (the default)</exception>
+    Task<Uri> CreateFileUrlAsync(string container, string name, DateTimeOffset expiresAt, DateTimeOffset? windowStart, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException($"{GetType().Name} cannot create links with the content type of the blob.");
 }
 
 /// <summary>
@@ -113,4 +158,16 @@ public sealed class AzureFileBackend : IFileBackend
     /// <inheritdoc />
     public Task ProbeContainerAsync(string container, bool write, CancellationToken cancellationToken = default) =>
         Probes.ContainerAsync(clients, container, write, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<long> ReplaceAsync(string container, string name, Stream content, string contentType, CancellationToken cancellationToken = default) =>
+        files.ReplaceAsync(container, name, content, contentType, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<BlobPart?> ReadPartAsync(string container, string name, long offset, int count, ETag? version, CancellationToken cancellationToken = default) =>
+        files.ReadPartAsync(container, name, offset, count, version, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<Uri> CreateFileUrlAsync(string container, string name, DateTimeOffset expiresAt, DateTimeOffset? windowStart, CancellationToken cancellationToken = default) =>
+        links.CreateForFileAsync(container, name, expiresAt, windowStart, cancellationToken);
 }

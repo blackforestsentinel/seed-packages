@@ -105,4 +105,27 @@ public interface ICounters
     /// Call it from a timer, e.g. nightly.
     /// </summary>
     Task<int> PurgeAsync(string name, DateTimeOffset endedBefore, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes one counter scope: every window of every kind, <see cref="CounterWindow.Total"/> included, with the recorded
+    /// operation ids, so that a repeated id counts again. Returns the number of windows removed. After a failure, call it
+    /// again. Adds running alongside start again from zero. See SPEC C-11.
+    /// </summary>
+    /// <param name="name">The counter name; 1 to 100 characters.</param>
+    /// <param name="scope">The scope; 0 to 400 characters.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    Task<int> DeleteAsync(string name, string scope, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This implementation of ICounters cannot delete counters.");
+
+    /// <summary>
+    /// Like <see cref="DeleteAsync"/> for every scope of the name that starts with <paramref name="scopePrefix"/>, compared
+    /// ordinally, e.g. "tenant-42|" for all users of a tenant. Limit: a scope so long that its key is hashed (only possible
+    /// with characters other than ASCII letters and digits) is found only if one of its rows
+    /// was written by a release that has this method; delete an older one by its exact scope. See SPEC C-12.
+    /// </summary>
+    /// <param name="name">The counter name; 1 to 100 characters.</param>
+    /// <param name="scopePrefix">The start of the scopes; 1 to 400 characters.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    Task<int> DeleteByScopePrefixAsync(string name, string scopePrefix, CancellationToken cancellationToken = default) =>
+        throw new NotSupportedException("This implementation of ICounters cannot delete counters.");
 }

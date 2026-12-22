@@ -296,7 +296,7 @@ public sealed record BackupResult(BackupStatus Status, SnapshotInfo? Snapshot, I
 /// <summary>A table or container of a snapshot.</summary>
 /// <param name="Name">Its name as the app declares it (SPEC S-2); a restore goes by it (BK-59).</param>
 /// <param name="IsContainer">False: a table.</param>
-/// <param name="Role">What the library uses it for: Store, Files, Locks, Counters, Migrations, FailedJobs, Overflow or Included.</param>
+/// <param name="Role">What the library uses it for: Store, Files, Locks, Counters, Migrations, FailedJobs, Overflow, Raw or Included.</param>
 /// <param name="IsVolatile">Captured once and not waited for (BK-4).</param>
 /// <param name="IsMissing">It did not exist in the source.</param>
 /// <param name="Count">Rows or blobs.</param>

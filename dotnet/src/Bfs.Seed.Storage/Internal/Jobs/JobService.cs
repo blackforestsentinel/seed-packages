@@ -124,12 +124,17 @@ internal sealed class JobService(StorageCore core, IServiceScopeFactory scopes) 
         {
             // J-7: a fresh start: attempt 1, enqueued now, no time to live. If sending fails, the entry stays.
             var first = envelope with { Attempt = 1, EnqueuedAt = core.Now, TimeToLive = null };
-            await core.Queues.SendAsync(first.Queue, JobMessages.Write(first), null, null, cancellationToken);
+            // J-16, J-18: in the format of its queue; what that cannot carry goes back in the envelope it came in.
+            var text = JobMessages.Write(first, core.Jobs.FormatOf(first.Queue), out var problem)
+                ?? throw new InvalidOperationException($"The job cannot be sent to queue {first.Queue}: {problem}");
+            await core.Queues.SendAsync(first.Queue, text, null, null, cancellationToken);
         }
         else if (failed.Queue is { } queue && JobRegistry.IsQueueName(queue))
         {
             // J-14: a legacy message goes back as it was; the dispatcher reads it as at first, starting again at attempt 1.
-            await core.Queues.SendAsync(queue, failed.Message, null, null, cancellationToken);
+            // J-19: to an additive queue with its metadata, if it still reads as the job it was.
+            var text = core.Jobs.FormatOf(queue) == JobWireFormat.Additive ? LegacyAsAdditive(failed) : null;
+            await core.Queues.SendAsync(queue, text ?? failed.Message, null, null, cancellationToken);
         }
         else
         {
@@ -227,12 +232,18 @@ internal sealed class JobService(StorageCore core, IServiceScopeFactory scopes) 
             var delay = RetryDelay(attempt);
             // J-6: a retry that would only arrive after the job's time to live is not sent; the job has failed for good.
             var canRetry = !isPermanent && !context.IsLastAttempt && !(envelope.TimeToLive is { } living && (delay ?? TimeSpan.Zero) >= living);
+            string? problem = null;
             if (canRetry)
             {
                 // The same job id, enqueue time and time to live; if sending fails, the queue delivers this message again.
                 var next = envelope with { Attempt = attempt + 1 };
-                await core.Queues.SendAsync(next.Queue, JobMessages.Write(next), delay, next.TimeToLive, cancellationToken);
-                return JobOutcome.RetryScheduled;
+                if (JobMessages.Write(next, core.Jobs.FormatOf(next.Queue), out problem) is { } text)
+                {
+                    await core.Queues.SendAsync(next.Queue, text, delay, next.TimeToLive, cancellationToken);
+                    return JobOutcome.RetryScheduled;
+                }
+
+                // J-18: a legacy job the additive form cannot carry. Its text sent again would start over at attempt 1, forever.
             }
 
             try
@@ -248,7 +259,8 @@ internal sealed class JobService(StorageCore core, IServiceScopeFactory scopes) 
                 // J-6: does not prevent recording.
             }
 
-            await RecordAsync(message, envelope, isPermanent ? FailureReason.Permanent : FailureReason.AttemptsExhausted, exception.ToString(), attempt, cancellationToken);
+            var error = problem is null ? exception.ToString() : $"No retry could be sent: {problem}{Environment.NewLine}{exception}";
+            await RecordAsync(message, envelope, isPermanent ? FailureReason.Permanent : FailureReason.AttemptsExhausted, error, attempt, cancellationToken);
             return JobOutcome.Failed;
         }
     }
@@ -294,6 +306,15 @@ internal sealed class JobService(StorageCore core, IServiceScopeFactory scopes) 
 
         errors.Insert(0, "The message is not one of Bfs.Seed.Storage, and no AcceptLegacy parser took it.");
         return (null, string.Join(Environment.NewLine, errors));
+    }
+
+    /// <summary>J-19: the additive message for an entry recorded from a message without envelope; null if it no longer reads as that job.</summary>
+    private string? LegacyAsAdditive(FailedJob failed)
+    {
+        if (ReadLegacy(failed.Message).Envelope is not { } read || read.Queue != failed.Queue || read.Kind != failed.Kind)
+            return null;
+        var jobId = failed.JobId is { Length: >= 1 and <= JobMessages.MaxJobIdLength } recorded ? recorded : read.JobId;
+        return JobMessages.Write(read with { JobId = jobId }, JobWireFormat.Additive, out _);
     }
 
     /// <summary>J-13: the producer's id if the selector gives one, else one derived from the text, so a repeated text has the same id.</summary>

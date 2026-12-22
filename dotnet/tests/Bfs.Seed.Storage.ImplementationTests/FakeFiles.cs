@@ -41,6 +41,35 @@ public sealed class FakeFiles(Faults faults) : IFileBackend
         });
     }
 
+    public async Task<long> ReplaceAsync(string container, string name, Stream content, string contentType, CancellationToken cancellationToken = default)
+    {
+        var all = new MemoryStream();
+        await content.CopyToAsync(all, 81920, cancellationToken);
+        return await faults.RunAsync("Replace", container, name, null, cancellationToken, () =>
+        {
+            Put(name, all.ToArray(), contentType);
+            return all.Length;
+        });
+    }
+
+    /// <summary>The version is a digest of the content.</summary>
+    public Task<BlobPart?> ReadPartAsync(string container, string name, long offset, int count, Azure.ETag? version, CancellationToken cancellationToken = default) =>
+        faults.RunAsync("Part", container, $"{name}@{offset}+{count}", null, cancellationToken, () =>
+        {
+            lock (blobs)
+            {
+                if (!blobs.TryGetValue(name, out var blob))
+                    return null;
+                var current = new Azure.ETag(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(blob.Content)));
+                if (version is not null && version != current)
+                    throw new IOException("replaced");
+                return new BlobPart(new BinaryData(blob.Content.Skip((int)offset).Take(count).ToArray()), blob.Content.Length, current);
+            }
+        });
+
+    public Task<Uri> CreateFileUrlAsync(string container, string name, DateTimeOffset expiresAt, DateTimeOffset? windowStart, CancellationToken cancellationToken = default) =>
+        faults.RunAsync("FileUrl", container, name, null, cancellationToken, () => new Uri($"https://fake/{Uri.EscapeDataString(name)}?se={expiresAt.UtcTicks}"));
+
     public Task<long?> GetSizeAsync(string container, string name, CancellationToken cancellationToken = default) =>
         faults.RunAsync("Size", container, name, null, cancellationToken, () =>
         {

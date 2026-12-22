@@ -33,6 +33,14 @@ public sealed class SeedStorageClients
         createIfNotExists = o.UsesConnectionString;
     }
 
+    /// <summary>Für Tests: fertige Clients, wie in Azure ohne Anlegen beim ersten Zugriff.</summary>
+    internal SeedStorageClients(TableServiceClient tables, BlobServiceClient blobs, QueueServiceClient queues)
+    {
+        Tables = tables;
+        Blobs = blobs;
+        Queues = queues;
+    }
+
     /// <summary>Table-Dienst.</summary>
     public TableServiceClient Tables { get; }
 

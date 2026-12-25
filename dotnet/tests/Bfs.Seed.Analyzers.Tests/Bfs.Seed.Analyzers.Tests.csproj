@@ -9,6 +9,9 @@
     <PackageReference Include="xunit.v3" Version="4.0.4" />
     <!-- Dieselbe Version wie im Analyzer: Die Tests übersetzen Beispielcode mit diesem Compiler. -->
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
+    <!-- Nur für den Beispielcode und zum Vergleich: der Timer-Trigger und die Bibliothek, mit der der Host Zeitpläne liest. -->
+    <PackageReference Include="Microsoft.Azure.Functions.Worker.Extensions.Timer" Version="4.3.1" />
+    <PackageReference Include="NCrontab.Signed" Version="3.3.3" />
   </ItemGroup>
 
   <ItemGroup>
@@ -22,6 +25,7 @@
       Bfs.Seed.Auth, ASP.NET Core und ModelContextProtocol. Der Beispielcode referenziert sie.
     -->
     <ProjectReference Include="..\..\src\Bfs.Seed.Mcp\Bfs.Seed.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\Bfs.Seed.Functions.Core\Bfs.Seed.Functions.Core.csproj" />
   </ItemGroup>
 
 </Project>

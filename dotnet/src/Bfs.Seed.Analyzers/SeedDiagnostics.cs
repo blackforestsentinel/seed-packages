@@ -18,6 +18,9 @@ public static class SeedDiagnostics
     /// <summary>Kategorie der Regeln zu Unterdrückungen.</summary>
     public const string MaintainabilityCategory = "Maintainability";
 
+    /// <summary>Kategorie der Regeln zu laufenden Kosten.</summary>
+    public const string CostCategory = "Cost";
+
     /// <summary>
     /// Mindestlänge einer Begründung in Zeichen, ohne Leerraum am Rand. Dieselbe Grenze gilt in
     /// seed-pipelines für <c>reason</c> in project.yaml und für Ausnahmen des Terraform-Scans.
@@ -102,5 +105,30 @@ public static class SeedDiagnostics
         description: "Eine Ausnahme von einer Regel ist erlaubt, aber nur mit einer Begründung, die im Code und im Pull Request steht. " +
             "Der //-Kommentar steht in derselben Zeile wie die Direktive und hat mindestens 10 Zeichen ohne Leerraum am Rand; #pragma warning restore braucht keinen.",
         helpLinkUri: Help + "seedsuppress002",
+        customTags: WellKnownDiagnosticTags.NotConfigurable);
+
+    /// <summary>SEEDCOST001: Timer läuft öfter als alle 12 Stunden, ohne Begründung.</summary>
+    public static readonly DiagnosticDescriptor FrequentTimerWithoutReason = new(
+        id: "SEEDCOST001",
+        title: "Häufiger Timer ohne Begründung",
+        messageFormat: "Die Timer-Function '{0}' {1}. Nimm einen selteneren Zeitplan oder ergänze [FrequentTimer(\"Grund\", RequestedBy = \"…\")], wenn jemand den Takt ausdrücklich will; Agents fragen vorher nach.",
+        category: CostCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Jeder Lauf weckt die App, schreibt Logs und fragt meist weitere Dienste ab, auch nachts und ohne Nutzer. " +
+            "Oft genügt ein Lauf je Nacht, dazu ein Abgleich, wenn jemand die Seite öffnet. Einen Zeitplan aus einer Einstellung (%Name%) kann der Build nicht lesen; er braucht die Angabe immer.",
+        helpLinkUri: Help + "seedcost001",
+        customTags: WellKnownDiagnosticTags.NotConfigurable);
+
+    /// <summary>SEEDCOST002: [FrequentTimer] ohne ausreichenden Grund oder ohne RequestedBy.</summary>
+    public static readonly DiagnosticDescriptor FrequentTimerIncomplete = new(
+        id: "SEEDCOST002",
+        title: "[FrequentTimer] unvollständig",
+        messageFormat: "Bei [FrequentTimer] an der Timer-Function '{0}' fehlt {1}",
+        category: CostCategory,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Der Grund sagt fachlich, warum der Takt nötig ist, und RequestedBy, wer ihn wollte. Beides steht so im Code und im Pull Request.",
+        helpLinkUri: Help + "seedcost002",
         customTags: WellKnownDiagnosticTags.NotConfigurable);
 }

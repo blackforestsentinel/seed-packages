@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.ApplicationInsights.WorkerService;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Builder;
 using Microsoft.Extensions.Configuration;
@@ -16,6 +17,21 @@ public static class SeedCoreExtensions
         "Microsoft.Extensions.Logging.ApplicationInsights.ApplicationInsightsLoggerProvider";
 
     /// <summary>
+    /// Kategorien von Bibliotheken, die je Aufruf oder je Start mehrere Einträge schreiben. Sie loggen erst ab Warning;
+    /// der eigene Code bleibt bei Information.
+    /// </summary>
+    internal static readonly string[] QuietCategories =
+    [
+        "Azure.Core",
+        "Azure.Identity",
+        "Microsoft.AspNetCore",
+        "Microsoft.EntityFrameworkCore.Database.Command",
+        "Microsoft.Hosting.Lifetime",
+        "Polly",
+        "System.Net.Http.HttpClient",
+    ];
+
+    /// <summary>
     /// Registriert Application Insights für den Worker, bindet <see cref="SeedOptions"/>
     /// an den Abschnitt <c>Seed</c> und registriert <see cref="SeedSecrets"/>. Die App startet
     /// nicht, wenn eine Function <c>[RequireCapability]</c>, <c>[RequireScope]</c>, <c>[RequireAnyRole]</c>
@@ -30,6 +46,10 @@ public static class SeedCoreExtensions
         // Das Application-Insights-SDK filtert per Default alles unter Warning heraus.
         // Ohne diese Regel greifen die Log-Level aus host.json und appsettings.
         builder.Services.Configure<LoggerFilterOptions>(RemoveApplicationInsightsDefaultRule);
+        builder.Services.Configure<LoggerFilterOptions>(QuietLibraries);
+
+        // Prozessor und Speicher je Minute und Instanz; bei Bedarf zeigt Azure sie an der Function App.
+        builder.Services.Configure<ApplicationInsightsServiceOptions>(o => o.EnablePerformanceCounterCollectionModule = false);
 
         builder.Services
             .AddOptions<SeedOptions>()
@@ -55,6 +75,18 @@ public static class SeedCoreExtensions
         if (rule is not null)
         {
             options.Rules.Remove(rule);
+        }
+    }
+
+    /// <summary>
+    /// Stellt die Regeln an den Anfang: Bei gleicher Kategorie gewinnt die spätere, also jede aus der
+    /// Konfiguration oder aus Program.cs, gleich ob vor oder nach AddSeedCore().
+    /// </summary>
+    internal static void QuietLibraries(LoggerFilterOptions options)
+    {
+        for (var i = 0; i < QuietCategories.Length; i++)
+        {
+            options.Rules.Insert(i, new LoggerFilterRule(null, QuietCategories[i], LogLevel.Warning, null));
         }
     }
 }

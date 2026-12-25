@@ -21,6 +21,10 @@
     <PackageReference Include="Microsoft.CodeAnalysis.Analyzers" Version="3.11.0" PrivateAssets="all" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bfs.Seed.Analyzers.Tests" />
+  </ItemGroup>
+
   <!-- Release-Tracking der Diagnose-IDs (RS2008): neue Regeln stehen erst unter Unshipped. -->
   <ItemGroup>
     <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />

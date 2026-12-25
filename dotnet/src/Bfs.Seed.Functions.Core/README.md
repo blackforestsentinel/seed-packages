@@ -11,7 +11,25 @@ builder.Build().Run();
 
 `AddSeedCore()` registriert Application Insights und bindet `SeedOptions` an die App-Settings `Seed__Project` und `Seed__Environment`, die das Terraform-Modul `core` setzt. `SeedHealthReport.Create(...)` liefert die Antwort für den Health-Endpunkt, den der Smoke-Test der Pipeline aufruft.
 
+**Häufige Timer nur mit Grund:** Eine Timer-Function, die öfter als alle 12 Stunden läuft, braucht `[FrequentTimer("Grund", RequestedBy = "…")]`, sonst bricht der Build ab ([SEEDCOST001](https://github.com/blackforestsentinel/seed-packages/blob/main/dotnet/src/Bfs.Seed.Auth/README.md#seedcost001), Analyzer aus Bfs.Seed.Auth).
+
 **Geschützte Functions nur mit Token-Prüfung:** Trägt eine Function `[RequireCapability]`, `[RequireScope]`, `[RequireAnyRole]` oder `[AllowWithoutRole]` aus Bfs.Seed.Auth, startet die App nur, wenn `Program.cs` auch `UseSeedAuth()` aufruft. Die Attribute prüft allein dessen Middleware; ohne sie wäre die Function ohne Anmeldung erreichbar. Die Meldung beim Start nennt die betroffenen Functions. Abgeschaltete Functions zählen nicht: Ein Projekt ohne sso schaltet solche Functions per App-Setting `AzureWebJobs.<Name>.Disabled=true` ab, wie das Template seine Beispiel-Function `Settings`.
+
+## Was in den Logs landet
+
+Log Analytics rechnet nach Datenmenge ab, und die 5 GB frei im Monat gelten für das ganze Abrechnungskonto. `AddSeedCore()` lässt deshalb weg, was selten jemand liest:
+
+- **Bibliotheken ab Warning:** `Azure.Core`, `Azure.Identity`, `Microsoft.AspNetCore`, `Microsoft.EntityFrameworkCore.Database.Command`, `Microsoft.Hosting.Lifetime`, `Polly` und `System.Net.Http.HttpClient`, je mit allem darunter. Ein einziger ausgehender HTTP-Aufruf schriebe sonst vier Einträge und mehr. Der eigene Code loggt weiter ab Information; Requests, Dependencies und Exceptions bleiben unverändert.
+- **Keine Leistungsindikatoren des Workers:** Prozessor und Speicher zeigt Azure an der Function App.
+
+Beides lässt sich je Projekt zurückholen, in `Program.cs` vor oder nach `AddSeedCore()`:
+
+```csharp
+builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Information);
+builder.Services.Configure<ApplicationInsightsServiceOptions>(o => o.EnablePerformanceCounterCollectionModule = true); // nach AddSeedCore()
+```
+
+Oder in der Konfiguration unter `Logging:LogLevel:<Kategorie>`. Es zählt die genauere Kategorie: Ein Wert für `Default` oder `Microsoft` ändert an den genannten nichts, einer für `Microsoft.AspNetCore` schon. Was der Functions-Host selbst schreibt, regelt `host.json`, nicht dieses Paket.
 
 ## Secrets aus dem Key Vault
 

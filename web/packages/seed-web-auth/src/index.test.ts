@@ -120,7 +120,8 @@ describe('createSeedAuth', () => {
     localStorage.setItem(hintKey, 'erika@example.org');
     const { client, msal } = fakeClient();
 
-    const auth = await createSeedAuth(config, { client: msal, redirectUri: options.redirectUri });
+    const auth = await createSeedAuth(config, { client: msal, redirectUri: options.redirectUri, silentRedirect: false });
+    expect(client.loginRedirect).not.toHaveBeenCalled();
     await auth.login();
 
     expect(client.ssoSilent).not.toHaveBeenCalled();
@@ -128,6 +129,104 @@ describe('createSeedAuth', () => {
       scopes: [config.apiScope],
       loginHint: 'erika@example.org',
       prompt: 'none',
+    });
+  });
+
+  describe('stille Umleitung beim Start', () => {
+    const silentRequest = { scopes: [config.apiScope], loginHint: 'erika@example.org', prompt: 'none' };
+
+    beforeEach(() => localStorage.setItem(hintKey, 'erika@example.org'));
+
+    it('leitet bekannte Personen ohne Dialog um, wenn das iframe scheitert', async () => {
+      const { client, msal } = fakeClient();
+
+      await createSeedAuth(bridged, { client: msal, ...options });
+
+      expect(client.ssoSilent).toHaveBeenCalledTimes(1);
+      expect(client.loginRedirect).toHaveBeenCalledTimes(1);
+      expect(client.loginRedirect).toHaveBeenCalledWith(silentRequest);
+    });
+
+    it('versucht es je Tab nur einmal; danach ist login() interaktiv', async () => {
+      const first = fakeClient();
+      await createSeedAuth(bridged, { client: first.msal, ...options });
+
+      // Ohne Sitzung bei Entra ID kommt die Umleitung mit login_required zurück; die Seite startet neu.
+      const second = fakeClient({
+        redirect: async () => {
+          throw new InteractionRequiredAuthError('login_required');
+        },
+      });
+      const auth = await createSeedAuth(bridged, { client: second.msal, ...options });
+
+      expect(auth.account).toBeNull();
+      expect(second.client.loginRedirect).not.toHaveBeenCalled();
+      await auth.login();
+      expect(second.client.loginRedirect).toHaveBeenCalledWith({ scopes: [config.apiScope], loginHint: 'erika@example.org' });
+    });
+
+    it('darf nach einer erfolgreichen Anmeldung wieder still umleiten', async () => {
+      await createSeedAuth(bridged, { client: fakeClient().msal, ...options });
+      await createSeedAuth(bridged, { client: fakeClient({ redirect: async () => ({ account }) }).msal, ...options });
+
+      expect(sessionStorage.getItem(attemptKey)).toBeNull();
+    });
+
+    it('leitet nicht um, wenn das iframe anmeldet', async () => {
+      const { client, msal } = fakeClient({ ssoSilent: async () => ({ accessToken: 'sso-token', account }) });
+
+      await createSeedAuth(bridged, { client: msal, ...options });
+
+      expect(client.loginRedirect).not.toHaveBeenCalled();
+    });
+
+    it('leitet nach dem Abmelden nicht um', async () => {
+      const auth = await createSeedAuth(bridged, { client: fakeClient({ cached: account }).msal, ...options });
+      await auth.logout();
+      const { client, msal } = fakeClient();
+
+      await createSeedAuth(bridged, { client: msal, ...options });
+
+      expect(client.loginRedirect).not.toHaveBeenCalled();
+    });
+
+    it('leitet ohne Netz nicht um', async () => {
+      vi.stubGlobal('navigator', { onLine: false });
+      const { client, msal } = fakeClient();
+
+      await createSeedAuth(bridged, { client: msal, ...options });
+
+      expect(client.loginRedirect).not.toHaveBeenCalled();
+    });
+
+    it('leitet in einem iframe nicht um', async () => {
+      vi.stubGlobal('window', { self: {}, top: {}, location: { origin: 'https://app.example.org' } });
+      const { client, msal } = fakeClient();
+
+      await createSeedAuth(bridged, { client: msal, ...options });
+
+      expect(client.loginRedirect).not.toHaveBeenCalled();
+    });
+
+    it('leitet nicht um, wenn sich der Merker nicht speichern lässt', async () => {
+      vi.stubGlobal('sessionStorage', { ...memoryStorage(), getItem: () => null, setItem: () => { throw new Error('gesperrt'); } });
+      const { client, msal } = fakeClient();
+
+      await createSeedAuth(bridged, { client: msal, ...options });
+
+      expect(client.loginRedirect).not.toHaveBeenCalled();
+    });
+
+    it('startet ohne Konto, wenn die Umleitung scheitert', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const { client, msal } = fakeClient();
+      client.loginRedirect.mockRejectedValueOnce(new BrowserAuthError(BrowserAuthErrorCodes.interactionInProgress));
+
+      const auth = await createSeedAuth(bridged, { client: msal, ...options });
+
+      expect(auth.account).toBeNull();
+      expect(warn).toHaveBeenCalled();
+      warn.mockRestore();
     });
   });
 

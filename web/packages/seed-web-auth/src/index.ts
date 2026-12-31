@@ -26,6 +26,12 @@ export interface SeedAuthOptions {
   redirectUri?: string;
   /** Redirect-URI der Bridge-Seite. Default ist der Origin plus redirectBridgePath aus der Konfiguration. */
   redirectBridgeUri?: string;
+  /**
+   * Meldet Personen, die in diesem Browser schon angemeldet waren, beim Start per Umleitung ohne
+   * Dialog (prompt=none) neu an, wenn es im iframe nicht ging. Höchstens einmal je Tab. Default true;
+   * false für Seiten, die auch ohne Anmeldung nützlich sind.
+   */
+  silentRedirect?: boolean;
   /** Eigene MSAL-Instanz, etwa für Tests. */
   client?: IPublicClientApplication;
 }
@@ -70,7 +76,8 @@ function requiresInteraction(error: unknown): boolean {
 
 /**
  * Richtet MSAL ein und schließt eine laufende Anmeldung per Redirect ab. Danach ist
- * account gesetzt, wenn die Person angemeldet ist.
+ * account gesetzt, wenn die Person angemeldet ist. War sie es in diesem Browser schon einmal, kann
+ * die Seite dabei einmal still zu Entra ID umleiten (silentRedirect); sie startet dann neu.
  */
 export async function createSeedAuth(config: SeedAuthConfig, options: SeedAuthOptions = {}): Promise<SeedAuth> {
   assertTenantId(config);
@@ -166,6 +173,34 @@ export async function createSeedAuth(config: SeedAuthConfig, options: SeedAuthOp
     }
   }
 
+  /**
+   * Ob beim Start eine stille Umleitung erlaubt ist. Der Merker muss sich wirklich speichern lassen:
+   * Ohne ihn wüsste die Seite nach der Rückkehr nichts vom Versuch und leitete endlos um.
+   */
+  function canRedirectAtStart() {
+    if (options.silentRedirect === false || readStorage('localStorage', hintKey) === null) {
+      return false;
+    }
+    if (readStorage('sessionStorage', attemptKey) !== null || isOffline() || isFramed()) {
+      return false;
+    }
+    writeStorage('sessionStorage', attemptKey, '1');
+    const stored = readStorage('sessionStorage', attemptKey) !== null;
+    writeStorage('sessionStorage', attemptKey, null);
+    return stored;
+  }
+
+  async function redirectAtStart() {
+    try {
+      await redirect(null);
+    } catch (error) {
+      // Die App zeigt dann ihre Anmeldeseite.
+      console.warn('seed-web-auth: Stille Umleitung beim Start nicht möglich.', error);
+    }
+    // Nur erreicht, wenn der Browser die Seite nicht verlassen hat.
+    redirecting = false;
+  }
+
   async function renew(account: AccountInfo, scopes: string[], key: string, cause: unknown): Promise<string> {
     if (gaveUp(key)) {
       throw new SeedAuthScopeError(scopes, { cause });
@@ -232,7 +267,13 @@ export async function createSeedAuth(config: SeedAuthConfig, options: SeedAuthOp
     remember(account);
   } else {
     // Neuer Tab oder abgelaufene Sitzung: erst still über die Sitzung bei Entra ID anmelden.
-    await trySsoSilent(readStorage('localStorage', hintKey));
+    const token = await trySsoSilent(readStorage('localStorage', hintKey));
+    // Das iframe scheitert ohne Cookies von Drittanbietern auch bei gültiger Sitzung; eine Umleitung
+    // der ganzen Seite nicht. Ohne Sitzung kommt sie ohne Konto zurück, und der Merker verhindert
+    // einen zweiten Versuch in diesem Tab.
+    if (token === null && canRedirectAtStart()) {
+      await redirectAtStart();
+    }
   }
 
   return {
@@ -261,6 +302,15 @@ export async function createSeedAuth(config: SeedAuthConfig, options: SeedAuthOp
       return token;
     },
   };
+}
+
+function isOffline(): boolean {
+  return globalThis.navigator?.onLine === false;
+}
+
+/** In einem iframe (etwa einem Add-in) zeigt Entra ID keine Seite an, und MSAL lehnt Umleitungen ab. */
+function isFramed(): boolean {
+  return typeof window !== 'undefined' && window.self !== window.top;
 }
 
 /** Gleiche Scopes in anderer Reihenfolge sind derselbe Satz. */

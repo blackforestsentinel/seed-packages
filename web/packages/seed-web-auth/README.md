@@ -31,6 +31,18 @@ Entra ID begrenzt das Refresh-Token einer SPA auf 24 Stunden. Danach erneuert `s
 
 Netzwerkfehler leiten nicht um, alle anderen Fehler beim stillen Erneuern schon; auch `timed_out` und `redirect_bridge_timeout`, die MSAL statt eines `InteractionRequiredAuthError` meldet. Parallele Aufrufe teilen sich eine Erneuerung. Der Benutzername liegt im `localStorage`, damit auch ein neuer Tab still anmelden kann; `logout()` löscht ihn. Wer noch nie angemeldet war, wird direkt interaktiv umgeleitet.
 
+### Neuer Tab und Neustart des Browsers
+
+Die Tokens gelten je Tab. Wer in diesem Browser schon angemeldet war, wird deshalb in einem neuen Tab schon in `createSeedAuth()` still angemeldet: erst per `ssoSilent`, dann, wenn das iframe scheitert, per Umleitung mit `prompt=none`. Mit gültiger Sitzung bei Entra ID erscheint so keine Anmeldeseite. Ohne Sitzung kommt die Seite ohne Konto zurück, und die App zeigt ihre Anmeldeseite; der nächste `login()` ist interaktiv.
+
+- Höchstens eine solche Umleitung je Tab, bis wieder eine Anmeldung gelingt.
+- Keine Umleitung nach `logout()`, ohne Netz, in einem iframe (etwa einem Add-in) und bei gesperrtem `sessionStorage`.
+- Verweigert Entra ID die Anmeldung, etwa ohne App-Rolle (`AADSTS50105`), wirft `createSeedAuth()` nach der Rückkehr diesen Fehler wie nach `login()`.
+- `createSeedAuth(config, { silentRedirect: false })` schaltet sie ab, etwa für Seiten, die auch ohne Anmeldung nützlich sind.
+- Apps, die bisher selbst beim Start `login()` aufgerufen haben, brauchen das nicht mehr. Bleibt es stehen, folgt auf den stillen Versuch sofort die interaktive Anmeldung.
+
+Wie lange die Sitzung bei Entra ID gilt, bestimmt der Tenant, etwa per Conditional Access (Anmeldehäufigkeit, dauerhafte Browsersitzung). Die Umleitung verlängert sie nicht.
+
 ### Bridge-Seite
 
 MSAL 5 lädt die Redirect-URI der stillen Anmeldung im iframe und erwartet dort eine eigene Seite, die die Antwort per `broadcastResponseToMainFrame` an die App weiterreicht. Die Startseite der App kann das nicht. Ohne Bridge-Seite überspringt `seed-web-auth` den Schritt `ssoSilent` und leitet direkt um.
